@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.syncwave.lan">
   <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
   <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -14,6 +15,8 @@
       android:theme="@style/SyncTheme" android:usesCleartextTraffic="true"
       android:allowBackup="false" android:allowAudioPlaybackCapture="false"
       android:supportsRtl="true" android:enableOnBackInvokedCallback="true">
+    <provider android:name=".UpdateProvider" android:authorities="app.syncwave.lan.updates"
+        android:exported="false" android:grantUriPermissions="true"/>
     <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
         android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
         android:windowSoftInputMode="adjustResize">

@@ -190,7 +190,7 @@ export function draw(state, info, player, handlers) {
     text('request-title',suggestion.label);
     const resolve = info.owner && !live && suggestion.provider !== 'QQ 音乐';
     $('music-request').hidden = !resolve;
-    text('request-info',resolve ? '解析歌曲或歌单后可选歌播放，汽水仅限公开试听。' : localAndroid ? live ? '打开原 App 播放，其他设备可接收允许转播的声音。' :
+    text('request-info',resolve ? '解析歌曲或歌单后可选歌播放，汽水可能仅提供试听。' : localAndroid ? live ? '打开原 App 播放，其他设备可接收允许转播的声音。' :
       '这是歌曲页面。先开启转播，再打开原 App 播放。' : info.android ?
       '请在建房手机开启转播并打开原 App。分享页面本身不含音频。' :
       '请在建房端处理点歌请求，也可以使用 DLNA 投放。');

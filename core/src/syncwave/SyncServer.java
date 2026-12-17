@@ -286,8 +286,8 @@ public final class SyncServer implements Closeable, Room.Hooks {
         Util.close(listener);
         Util.close(udp);
         dlna.close();
-        library.close();
         fetch.close();
+        library.close();
         timer.shutdownNow();
         for (Socket s : sockets) Util.close(s);
         pool.shutdownNow();

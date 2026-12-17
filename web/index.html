@@ -183,10 +183,10 @@
       <p id="music-tip"></p>
       <input type="text" id="music-url" autocomplete="off" placeholder="粘贴歌曲或歌单分享链接" aria-label="音乐链接">
       <button class="wide soft" id="resolve">解析链接</button>
-      <input type="password" id="lx-token" autocomplete="off" placeholder="本机 LX Server 用户令牌" aria-label="LX 用户令牌" hidden>
       <div class="add-row"><button class="action" id="music-lists">我的歌单</button><button class="soft" id="music-login">扫码登录</button><button class="plain secondary" id="music-out">断开</button></div>
+      <button class="plain wide secondary" id="music-saved" hidden>收藏的歌单</button>
       <canvas id="music-qr" hidden></canvas><img hidden id="soda-qr" alt="汽水登录二维码">
-      <p class="fine">仅建房端能查看歌单。选歌后，房间成员可获取这首歌的音频。断开会清除本房间的登录信息，LX 上的绑定需单独解除。</p>
+      <p class="fine">仅建房端能查看歌单。选歌后，房间成员可获取这首歌的音频。断开会清除本房间的登录信息，结束房间后需重新扫码。</p>
       <p role="status" id="music-status"></p>
       <button class="plain secondary" id="music-back" hidden>‹ 返回歌单</button>
       <div id="music-rows"></div>
@@ -210,12 +210,13 @@
       <p>在一加打开 SyncWave，点「邀请设备」。让 iPhone 用相机扫码，在 Safari 点「加入并开启声音」。两台手机都保持连接，电脑可以关机。</p>
       <h3>从网易云、QQ 音乐或汽水音乐选歌</h3>
       <p>若原 App 支持 DLNA，在建房端的「音源」开启后选择 SyncWave 投放，回到 Safari。只支持可正常读取的音频。AirPlay 和 QPlay 专用设备不通用。</p>
-      <p>建房端可从「音源 → 在线音乐」打开网易云和汽水歌单，也可在点歌请求上点「解析点歌」。汽水仅提供公开试听。无法播放的歌曲可在一加开启实时转播，再点「打开原 App」播放，原 App 可以禁止转播。</p>
+      <p>建房端可从「音源 → 在线音乐」打开网易云和汽水歌单，也可在点歌请求上点「解析点歌」。汽水可能仅提供试听。无法播放的歌曲可在一加开启实时转播，再点「打开原 App」播放，原 App 可以禁止转播。</p>
       <h3>减少延迟和回声</h3>
       <p>优先使用「添加歌曲」或可直接读取的音频，用内置扬声器、稳定的 Wi-Fi。点「调校」播放节拍，逐台微调。同步音量只控制播放器增益，两台手机系统音量需分别设好。</p>
       <h3>连接、隐私和退出</h3>
       <p>不要使用访客网络或开启设备隔离。Windows 防火墙仅放行受信任的专用网络。局域网 HTTP 未加密，同房间成员可控制播放、获取队列文件。关闭建房服务会清空本次临时队列。</p>
       <p>iPhone 请保持 Safari 在前台。锁屏、来电、蓝牙切换可能暂停播放，返回后可点按恢复。请勿公开二维码和房间码。</p>
+      <button class="wide soft" id="updates" hidden>版本与自动更新</button>
       <button class="wide soft" id="exit">退出房间</button>
     </section>
   </div>

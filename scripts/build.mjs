@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve, join, basename, delimiter, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createPublicKey } from 'node:crypto';
 import {
   cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync,
   realpathSync, rmSync, writeFileSync, statSync
@@ -36,6 +36,15 @@ const javaFiles = p => readdirSync(p,{recursive:true}).filter(f=>f.endsWith('.ja
 const deps = await resolveJars(join(build,'deps'), isAndroid);
 const stage = reset(join(build,isAndroid ? 'android-stage':'stage'));
 const classes = mkdir(join(stage,'classes'));
+if (!/^[1-9]\d{0,3}\.\d{1,2}\.\d{1,2}$/.test(version)) throw new Error('Use major.minor.patch with minor and patch below 100');
+const versionCode = version.split('.').reduce((n,s)=>100*n+Number(s),0);
+const pub = createPublicKey(readFileSync('scripts/update-public.pem')).export({type:'spki',format:'der'}).toString('base64');
+const releaseInfo = join(stage,'ReleaseInfo.java');
+writeFileSync(releaseInfo,`package syncwave;
+final class ReleaseInfo {
+    static final String VERSION = "${version}";
+    static final String PUBLIC_KEY = "${pub}";
+}`);
 const web = join(stage,'web');
 cpSync('web',web,{recursive:true});
 copyFileSync('node_modules/qrcode-generator/dist/qrcode.mjs',join(web,'qrcode.mjs'));
@@ -44,7 +53,7 @@ copyFileSync(join(stage,'icon.png'),join(web,'icon.png'));
 if (existsSync('THIRD_PARTY.md')) copyFileSync('THIRD_PARTY.md',join(stage,'THIRD_PARTY.md'));
 const compile = (classpath, sources) => run(tool('javac'),[
   '--release','11','-encoding','UTF-8','-g:source,lines','-cp',classpath.join(delimiter),
-  '-d',classes,...javaFiles('core/src'),...sources
+  '-d',classes,releaseInfo,...javaFiles('core/src'),...sources
 ]);
 
 if (isAndroid) {
@@ -64,7 +73,7 @@ if (isAndroid) {
   const aligned = join(stage,'aligned.apk');
   run(sdkTool('aapt2'),['compile','--dir',join(stage,'res'),'-o',compiled]);
   run(sdkTool('aapt2'),['link','-o',tmpApk,'-I',androidJar,'--manifest','android/AndroidManifest.xml',
-    '--min-sdk-version','29','--target-sdk-version','36','--version-code','10000','--version-name',version,
+    '--min-sdk-version','29','--target-sdk-version','36','--version-code',String(versionCode),'--version-name',version,
     '--java',mkdir(join(stage,'gen')),compiled]);
   compile([androidJar,...deps],[...javaFiles('android/src'),...javaFiles(join(stage,'gen'))]);
   const jar = join(stage,'classes.jar');
@@ -101,7 +110,7 @@ if (isAndroid) {
   writeFileSync(manifest,'Manifest-Version: 1.0\nMain-Class: syncwave.Windows\nClass-Path: '
     + deps.map(d=>basename(d)).join(' ') + '\n\n');
   for (const d of deps) copyFileSync(d,join(dist,basename(d)));
-  run(tool('jar'),['--create','--file',jar,'--manifest',manifest,'-C',classes,'.','-C',stage,'web']);
+  run(tool('jar'),['--create','--file',jar,'--manifest',manifest,'-C',classes,'.','-C',stage,'web','-C','desktop','update.ps1']);
   if (test) {
     run(tool('java'),['-ea','-cp',join(dist,'*'),'syncwave.RoomTests']);
     run(process.execPath,['--test','tests/timing.test.mjs','tests/room.test.mjs']);

@@ -18,6 +18,15 @@ import syncwave.*;
 public final class MainActivity extends Activity {
     private static final int FILES = 11, MIC_PERMISSION = 12, CAPTURE = 13;
     private static final int CALIBRATE_PERMISSION = 14;
+    private static final int INSTALL_PERMISSION = 15;
+    private Updates updates;
+    private boolean resumed, pendingUpdate;
+    private final Runnable periodicUpdate = new Runnable() {
+        public void run() {
+            if (autoUpdate()) checkUpdates(false);
+            main.postDelayed(this,12*60*60*1000L);
+        }
+    };
     private SpeakerCheck check;
     private WebView web;
     private ValueCallback<Uri[]> chooser;
@@ -102,6 +111,8 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(this,RoomService.class);
         startForegroundService(intent);
         bound = bindService(intent,connection,BIND_AUTO_CREATE);
+        updates = new Updates(new java.io.File(getCacheDir(),"updates"),true);
+        main.postDelayed(periodicUpdate,3000);
     }
 
     private void loadWhenReady() {
@@ -145,6 +156,9 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        @JavascriptInterface public void updateSettings() {
+            runOnUiThread(MainActivity.this::updateDialog);
+        }
         @JavascriptInterface public String deviceName() {
             String model = Build.MODEL;
             if (model.matches("(?i)PJZ110|CPH2649|CPH2653|CPH2655")) return "一加 13";
@@ -234,7 +248,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request == CAPTURE) {
+        if (request == INSTALL_PERMISSION) {
+            if (getPackageManager().canRequestPackageInstalls()) installUpdate();
+            else toast("未获得安装权限，可稍后从使用帮助重试");
+        } else if (request == CAPTURE) {
             asking = false;
             if (result == RESULT_OK && data != null && service != null) service.startSharing(result,data,linkVolume,linkKeys);
             else toast("已取消实时转播");
@@ -261,7 +278,66 @@ public final class MainActivity extends Activity {
         check = new SpeakerCheck(service.server, () -> main.post(() -> check = null));
         new Thread(check,"sw-speaker-check").start();
     }
+    private boolean autoUpdate() { return getPreferences(MODE_PRIVATE).getBoolean("autoUpdate",true); }
+
+    private void checkUpdates(boolean manual) {
+        if (manual) toast("正在检查更新…");
+        updates.check(msg -> {},()->runOnUiThread(()->{
+            if (isFinishing() || isDestroyed() || (!manual && !autoUpdate())) return;
+            if (updates.ready()!=null) {
+                if (resumed) updateDialog();
+                else pendingUpdate=true;
+            } else if (manual) toast(updates.status);
+        }));
+    }
+
+    private void updateDialog() {
+        Updates.Package pkg=updates.ready();
+        boolean ready=pkg!=null;
+        CheckBox auto = new CheckBox(this);
+        auto.setText("自动检查并下载更新");
+        auto.setChecked(autoUpdate());
+        auto.setOnCheckedChangeListener((v,enabled)->getPreferences(MODE_PRIVATE).edit()
+            .putBoolean("autoUpdate",enabled).apply());
+        new AlertDialog.Builder(this).setTitle("SyncWave "+Updates.VERSION)
+            .setMessage(ready ? "新版 "+pkg.version+" 已校验。更新会中断房间，建议播放结束后安装。" :
+                updates.status+"\n通过 GitHub 检查正式版，安装前需系统确认。")
+            .setView(auto).setNegativeButton("稍后",null)
+            .setPositiveButton(ready?"安装更新":"检查更新",(d,i)->{
+                if (ready) installUpdate(); else checkUpdates(true);
+            }).show();
+    }
+
+    private void installUpdate() {
+        try {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:"+getPackageName())),INSTALL_PERMISSION);
+                return;
+            }
+            Updates.Package pkg=updates.ready();
+            if (pkg==null || !pkg.valid()) { toast("更新包已失效，正在重新检查"); checkUpdates(true); return; }
+            android.content.pm.PackageInfo next=getPackageManager().getPackageArchiveInfo(
+                pkg.file.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
+            android.content.pm.PackageInfo current=getPackageManager().getPackageInfo(getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
+            if (next==null || !getPackageName().equals(next.packageName) || !pkg.version.equals(next.versionName)
+                || next.getLongVersionCode()<=current.getLongVersionCode() || next.signingInfo==null
+                || !Arrays.equals(next.signingInfo.getApkContentsSigners(),current.signingInfo.getApkContentsSigners())) {
+                toast("安装包版本或签名不匹配，已停止安装"); return;
+            }
+            Uri uri=UpdateProvider.uri(pkg.file);
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,UpdateProvider.MIME)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (Exception e) { toast("无法启动系统安装程序，请检查权限"); }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        if (pendingUpdate) { pendingUpdate=false; updateDialog(); }
+    }
     @Override protected void onPause() {
+        resumed=false;
         if (check != null) check.cancel();
         super.onPause();
     }
@@ -380,6 +456,7 @@ public final class MainActivity extends Activity {
 
     private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_LONG).show(); }
     @Override protected void onDestroy() {
+        if (updates!=null) updates.close();
         main.removeCallbacksAndMessages(null);
         if (chooser != null) chooser.onReceiveValue(null);
         if (service != null) service.onEnd = null;

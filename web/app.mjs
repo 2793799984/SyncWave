@@ -50,6 +50,7 @@ const connection = new Connection({
   },
   welcome(data) {
     info = data;
+    $('updates').hidden = !data.owner || !native?.updateSettings;
     $('music-share').hidden = $('music-source').hidden = !data.owner;
     state = null;
     player.identify(data.owner);
@@ -195,6 +196,7 @@ click('re-pair',()=>connection.forget());
 click('retry',()=>player.retry());
 click('unlock-again',enter);
 click('help',()=>show('help'));
+click('updates',()=>native?.updateSettings?.());
 click('source',()=>show('source'));
 click('close',close);
 click('cast-help',()=>show('source'));

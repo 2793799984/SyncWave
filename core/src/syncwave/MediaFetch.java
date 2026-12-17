@@ -47,6 +47,10 @@ final class MediaFetch implements Closeable {
     }
 
     Track download(String uri, String name, InetAddress sender) throws IOException {
+        return download(uri,name,sender,null);
+    }
+
+    Track download(String uri, String name, InetAddress sender, String platform) throws IOException {
         if (closed || !slots.tryAcquire()) throw new Failed("正在接收其他歌曲，请稍后再试");
         File file = null;
         try {
@@ -63,7 +67,7 @@ final class MediaFetch implements Closeable {
                     return addresses;
                 })
                 .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
-                .retryOnConnectionFailure(false).connectTimeout(7, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(platform!=null).connectTimeout(7, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build();
             for (int i = 0; i <= 4; i++) {
@@ -94,7 +98,7 @@ final class MediaFetch implements Closeable {
                     String label = clean(name, 120);
                     if (label.isEmpty()) label = clean(u.pathSegments().get(u.pathSize() - 1), 120);
                     Track track = new Track(token(9), label.isEmpty() ? "网络音频" : label,
-                        sender == null ? "音频直链" : "DLNA 投放", file, 0, sender == null ? "" : uri);
+                        platform!=null ? platform : sender == null ? "音频直链" : "DLNA 投放", file, 0, sender == null ? "" : uri);
                     file = null;
                     return track;
                 } finally { calls.remove(call); }

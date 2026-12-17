@@ -26,6 +26,8 @@ public final class RoomTests {
     public static void main(String[] args) throws Exception {
         timeline();
         shares();
+        SodaTests.run();
+        UpdateTests.run();
         xml();
         network();
         acoustic();

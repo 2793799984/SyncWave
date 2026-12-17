@@ -18,7 +18,7 @@
 | 添加歌曲 / 音频直链 | 在任意设备选文件或提供可下载的公开音频地址 | 各端预先解码再定时播放，优先推荐。格式取决于各端解码器 |
 | DLNA | 建房端「音源」开启投放，已配对手机用兼容 App 选择 SyncWave，再回 Safari | 需要普通可读取的音频资源。专用 QPlay、AirPlay 和加密流不通用 |
 | 分享点歌 | 从网易云音乐、QQ 音乐或汽水音乐复制链接，回 Safari 粘贴发送。一加收到后，开启「实时转播」，点「打开原 App」播放 | 分享页用于传递请求。原 App 必须允许采集。转播接收端会有额外延迟 |
-| 建房端在线音乐（实验） | 「音源」进入在线音乐，尝试公开链接或歌单 | 仅建房设备可操作，平台接口及账号权限可能变化。汽水仅尝试公开试听，部分歌单功能还依赖本机 LX Server |
+| 建房端在线音乐（实验） | 「音源」进入在线音乐，尝试公开链接或歌单 | 仅建房设备可操作，平台接口及账号权限可能变化。汽水使用抖音 App 扫码确认 PC 端登录，登录后自动加载个人歌单，也可查看收藏歌单。凭据仅留在建房端内存，结束房间或断开后清除。仅当平台提供可直接播放的完整音频时才播放整曲，否则尝试公开试听 |
 
 一加收到网易云或汽水点歌后，也可先试「解析点歌」，再从列表选曲。Safari 不能直接转播其他 iPhone App 的系统声音。网页请保持前台，来电、锁屏或切换蓝牙后可能要返回页面恢复声音。仅使用自己有权共享的内容。[Apple 录制说明](https://support.apple.com/zh-cn/102653) · [Android 音频采集政策](https://developer.android.com/media/platform/av-capture)
 
@@ -49,6 +49,22 @@ npm start
 - Android 10+，使用 Android SDK Platform 36、Build Tools 36.0.0，设置 ANDROID_HOME 后运行 `npm run android`。输出 build/SyncWave-Android.apk。默认签名存放于 .local，更新安装要保留相同签名并妥善备份。也可设置 SW_KEYSTORE、SW_KEY_ALIAS 和 SW_KEY_PASSWORD。
 - Windows x64，使用带 jpackage 的 x64 JDK 在 Windows 运行 `npm run windows`，生成 build/SyncWave-Windows-x64.zip。先构建 Android 可一并打包 APK。
 - 原生 iOS 16+，在 macOS 进入 ios 运行 `xcodegen generate`，用 Xcode 打开 SyncWaveiOS.xcodeproj，选择开发团队及可用的 Bundle ID 后安装。未签名的 IPA 无法直接安装。
+
+### 自动更新
+
+从 1.1.0 开始，Windows 和 Android 默认启动时检查 GitHub 正式版，运行期间每 12 小时再次检查。检查只发送普通的发布文件请求，不附带房间密钥、歌单或音乐账号。没有网络时仍可使用局域网播放。
+
+- Windows 在主窗口切换「自动更新」或点「检查更新」。下载完成后，关闭窗口会在后台安装，也可以点「安装并退出」。等几秒再启动。请解压到有写入权限的独立目录。替换时保留应用目录下的 `.syncwave-update-*/previous` 备份，文件被占用时会尝试回滚。更新缓存和安装日志位于用户主目录下的 `.syncwave/updates`。
+- Android 在「使用帮助 → 版本与自动更新」设置。下载完成后点「安装更新」，按系统提示授权并确认。更新会中断房间，可选择稍后再装。
+- Safari 等浏览器在建房端升级后重新加入或刷新页面。原生 iOS 在启动时检查是否有新版 IPA，需使用签名后的安装包更新。
+
+### 发布新版本
+
+1. 修改 package.json 与 package-lock.json 的版本，例如运行 `npm version patch --no-git-tag-version`。版本采用三段数字，次版本和修订号各小于 100。若一并发布原生 iOS，同步更新 ios/project.yml 的版本和构建号。
+2. 在签名用的 Windows 主机上运行 `npm run release`。妥善离线备份原 Android 签名材料和更新私钥 `.local/update-signing.pem`，不要上传。更新私钥也可由 SW_UPDATE_KEY 指定，必须匹配 scripts/update-public.pem。独立分支自行发布时要在首次分发前替换公钥及仓库地址。
+3. 在 2793799984/SyncWave 创建标签为 `v版本号` 的 GitHub Release 草稿。从 build 同时上传 SyncWave-Android.apk、SyncWave-Windows-x64.zip 和 syncwave-update.json，文件名保持不变。有对应的 iOS 构建时可附上 IPA。全部就绪后发布为最新正式版。构建命令不会自动上传。
+
+客户端校验清单的 RSA 签名、平台、版本、文件大小和 SHA-256。更新包一经签名不得重新打包。旧版 1.0.0 需要先手动升级一次。
 
 ### 验证
 

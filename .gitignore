@@ -1,6 +1,7 @@
 /node_modules/
 /build/
 /.local/
+update-signing.pem
 *.jks
 *.p12
 *.keystore

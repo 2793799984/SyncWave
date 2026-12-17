@@ -2,7 +2,7 @@ import {qr} from './art.mjs';
 import {$,text,show,toast} from './view.mjs';
 
 export function setupMusic(connection,suggestion) {
-  const rows = $('music-rows'), token = $('lx-token'), status = msg=>text('music-status',msg);
+  const rows = $('music-rows'), status = msg=>text('music-status',msg);
   let source = 'cloud', generation = 0, timer, parent, busy = false;
   function cancel() {
     clearTimeout(timer);
@@ -22,10 +22,9 @@ export function setupMusic(connection,suggestion) {
     reset();
     source = platform;
     for (const id of ['cloud','soda']) $(id).setAttribute('aria-pressed',String(source===id));
-    token.hidden = source !== 'soda';
-    token.value = '';
+    $('music-saved').hidden = source !== 'soda';
     text('music-tip',source==='cloud' ? '用网易云音乐扫码查看歌单，也可粘贴公开个人主页、歌单或歌曲链接。' :
-      '公开歌单和歌曲链接可直接试听。扫码与个人歌单需要建房设备本机运行 LX Server（127.0.0.1 端口 9527），并输入用户令牌。');
+      '用已登录的抖音 App 扫码，确认汽水音乐 PC 端登录后自动读取我的歌单。公开链接无需登录。未取得可直接播放的整曲时，将尝试公开试听。');
   }
   async function run(query) {
     if (busy) return;
@@ -34,10 +33,6 @@ export function setupMusic(connection,suggestion) {
     const version = generation;
     const request = async data=>{
       const body = {source,...data};
-      if (source==='soda' && ['login','lists','tracks'].includes(data.op) && token.value) {
-        body.token = token.value.trim();
-        token.value = '';
-      }
       const response = await connection.request('/api/music',{method:'POST',body:JSON.stringify(body)});
       return response.json();
     };
@@ -58,20 +53,22 @@ export function setupMusic(connection,suggestion) {
         return run(result);
       }
       if (query.op==='disconnect') {
-        reset(); token.value=''; status('本房间已断开该平台'); return;
+        reset(); status('本房间已断开该平台'); return;
       }
       if (query.op==='play') {
         status('已加入播放队列');
         $('sheet').close();
-        toast(source==='soda'?'已加入汽水试听片段':'已加入队列并请求播放');
+        toast(result.source==='汽水音乐 · 试听'?'平台仅提供试听，已加入队列':'已加入队列并请求播放');
         return;
       }
       if (query.op==='login') {
         rows.replaceChildren();
         $('music-more').hidden = $('music-back').hidden = true;
+        parent = null;
         if (result.image) {
           $('soda-qr').src = result.image;
           $('soda-qr').hidden = false;
+          $('soda-qr').onload = ()=>$('soda-qr').scrollIntoView({block:'center'});
         } else {
           qr($('music-qr'),result.qr);
           $('music-qr').hidden = false;
@@ -84,7 +81,7 @@ export function setupMusic(connection,suggestion) {
             if (reply.status===803) return run({op:'lists'});
             if (![801,802].includes(reply.status)) throw new Error('授权已取消或过期，请重新扫码');
             if (reply.status===802) status('已扫码，请在手机上确认');
-            timer = setTimeout(poll,2200);
+            timer = setTimeout(poll,reply.delay || 2500);
           } catch (e) {
             if (generation===version) { cancel(); status(e.message); }
           }
@@ -92,7 +89,7 @@ export function setupMusic(connection,suggestion) {
         timer = setTimeout(poll,2000);
         return;
       }
-      const lists = query.op==='lists';
+      const lists = query.op==='lists' || query.op==='saved';
       if (!query.cursor) {
         rows.replaceChildren();
         $('sheet-body').scrollTop = 0;
@@ -103,7 +100,7 @@ export function setupMusic(connection,suggestion) {
       $('music-back').onclick = ()=>run(parent);
       $('music-more').hidden = !result.next || result.next===query.cursor;
       $('music-more').onclick = ()=>run({...query,cursor:result.next});
-      status(rows.childElementCount ? (lists?'选择歌单':(query.name || '歌单')+' · 点击歌曲播放') : '没有可显示的内容');
+      status(rows.childElementCount ? (lists?(query.op==='saved'?'收藏的歌单':'选择歌单'):(query.name || '歌单')+' · 点击歌曲播放') : '没有可显示的内容');
     } catch (e) {
       if (generation===version) { busy = false; status(e.message || '请求失败，请重试'); }
     }
@@ -111,11 +108,11 @@ export function setupMusic(connection,suggestion) {
   function add(item) {
     const button = document.createElement('button');
     button.textContent = item.name;
-    button.dataset.action = item.op==='tracks'?'查看':source==='soda'?'试听':'播放';
+    button.dataset.action = item.op==='tracks'?'查看':'播放';
     button.onclick = ()=>run(item);
     rows.append(button);
   }
-  $('sheet').addEventListener('close',()=>{cancel();token.value='';});
+  $('sheet').addEventListener('close',()=>{cancel();});
   for (const id of ['cloud','soda']) $(id).onclick = ()=>select(id);
   for (const id of ['music-share','music-source']) $(id).onclick = ()=>{
     select(source);
@@ -130,6 +127,7 @@ export function setupMusic(connection,suggestion) {
     $('resolve').click();
   };
   $('music-login').onclick = ()=>run({op:'login'});
+  $('music-saved').onclick = ()=>run({op:'saved'});
   $('music-lists').onclick = ()=>run({op:'lists'});
   $('music-out').onclick = ()=>run({op:'disconnect'});
 }

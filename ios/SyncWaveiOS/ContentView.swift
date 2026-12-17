@@ -33,6 +33,7 @@ struct ContentView: View {
                         receiver
                         mixer
                         diagnostics
+                        ReleaseNotice()
                     }
                     .frame(maxWidth: 560)
                     .padding(18)
@@ -159,6 +160,61 @@ struct ContentView: View {
                 }
             }
         }.receiverCard()
+    }
+}
+
+private struct ReleaseNotice: View {
+    private struct Release: Decodable {
+        struct Asset: Decodable { let name: String }
+        let tag_name: String
+        let assets: [Asset]
+    }
+    @AppStorage("checkReleases") private var automatic = true
+    @State private var checking = false
+    @State private var message = ""
+    @State private var available = false
+    private let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("自动检查更新", isOn: $automatic)
+            HStack {
+                Text("SyncWave " + current).foregroundColor(.secondary)
+                Spacer()
+                Button(checking ? "正在检查…" : "检查更新") { Task { await check() } }
+                    .disabled(checking)
+            }
+            if !message.isEmpty { Text(message).font(.footnote) }
+            if available {
+                Link("查看新版与安装说明", destination: URL(string: "https://github.com/2793799984/SyncWave/releases/latest")!)
+            }
+        }.receiverCard().task(id: automatic) {
+            if automatic { await check() }
+        }
+    }
+
+    @MainActor private func check() async {
+        guard !checking else { return }
+        checking = true
+        defer { checking = false }
+        do {
+            let url = URL(string: "https://api.github.com/repos/2793799984/SyncWave/releases/latest")!
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if http.statusCode == 404 { available = false; message = "暂无公开发布版"; return }
+            guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let release = try JSONDecoder().decode(Release.self, from: data)
+            guard release.tag_name.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+                  release.assets.contains(where: { $0.name.lowercased().hasSuffix(".ipa") }) else {
+                available = false
+                message = "本次发布未提供 iOS 安装包"
+                return
+            }
+            available = String(release.tag_name.dropFirst()).compare(current, options: .numeric) == .orderedDescending
+            message = available ? "发现新版 " + release.tag_name + "，请使用签名后的安装包更新。" : "已是最新版本"
+        } catch {
+            if !Task.isCancelled { message = "检查失败，请稍后重试" }
+        }
     }
 }
 

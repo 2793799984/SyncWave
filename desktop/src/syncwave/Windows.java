@@ -15,6 +15,9 @@ public final class Windows {
     private static final Color BG = new Color(20, 23, 30), TEXT = new Color(248, 248, 250);
     private static final Color ACCENT = new Color(255, 129, 95), DIM = new Color(168, 174, 190);
     private static WindowsReceiver activeReceiver;
+    private static final Preferences settings = Preferences.userNodeForPackage(Windows.class);
+    private static final Updates updates = new Updates(new File(System.getProperty("user.home"),".syncwave/updates"),false);
+    private static boolean installOnExit;
 
     public static void main(String[] args) throws Exception {
         boolean headless = Arrays.asList(args).contains("--headless");
@@ -184,9 +187,66 @@ public final class Windows {
         JButton rx = action("加入手机房间  ·  UDP 接收",false);
         rx.addActionListener(e -> openReceiverWindow(frame));
         p.add(rx);
+        gap(p,14);
+        JCheckBox auto = new JCheckBox("自动更新",settings.getBoolean("autoUpdate",true));
+        auto.setOpaque(false);
+        auto.setForeground(TEXT);
+        auto.setFont(new Font("Microsoft YaHei UI",Font.PLAIN,13));
+        JButton check = action("检查更新",false);
+        JLabel status = label(updates.status,12,DIM,false);
+        Runnable scan = () -> {
+            check.setEnabled(false);
+            updates.check(msg -> SwingUtilities.invokeLater(()->status.setText(msg)), () -> SwingUtilities.invokeLater(()->{
+                check.setEnabled(true);
+                installOnExit=updates.ready()!=null && auto.isSelected();
+                status.setText(updates.status+(installOnExit?"，退出时安装":""));
+                check.setText(updates.ready()==null?"检查更新":"安装并退出");
+            }));
+        };
+        check.addActionListener(e -> {
+            if (updates.ready()==null) scan.run();
+            else {
+                installOnExit=true;
+                frame.dispatchEvent(new WindowEvent(frame,WindowEvent.WINDOW_CLOSING));
+            }
+        });
+        auto.addActionListener(e -> {
+            settings.putBoolean("autoUpdate",auto.isSelected());
+            if (auto.isSelected()) scan.run();
+            else { installOnExit=false; status.setText(updates.status); }
+        });
+        p.add(row(auto,check));
+        gap(p,5);
+        p.add(status);
+        if (System.getProperty("jpackage.app-path")!=null && frame!=null) {
+            Timer periodic = new Timer(12*60*60*1000,e -> { if (auto.isSelected()) scan.run(); });
+            periodic.start();
+            if (auto.isSelected()) scan.run();
+        } else {
+            auto.setEnabled(false);
+            check.setEnabled(false);
+            status.setText("开发版 "+Updates.VERSION+" · 请使用 Windows 安装包更新");
+        }
         gap(p,17);
         p.add(label("最小化可保持房间运行，关闭窗口会结束房间。",12,DIM,false));
         return p;
+    }
+
+    static Process launchUpdate(Path root,Path archive,String hash,long pid) throws IOException {
+        String script;
+        try (InputStream input=Windows.class.getResourceAsStream("/update.ps1")) {
+            script=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        }
+        Path shell=Paths.get(System.getenv("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe");
+        ProcessBuilder builder=new ProcessBuilder(shell.toString(),"-NoProfile","-NonInteractive",
+            "-WindowStyle","Hidden","-Command",script);
+        builder.directory(archive.getParent().toFile());
+        builder.environment().put("SW_APP_ROOT",root.toString());
+        builder.environment().put("SW_ARCHIVE",archive.toString());
+        builder.environment().put("SW_ARCHIVE_HASH",hash);
+        builder.environment().put("SW_PARENT_PID",Long.toString(pid));
+        builder.redirectErrorStream(true).redirectOutput(archive.resolveSibling("install.log").toFile());
+        return builder.start();
     }
 
     private static void show(SyncServer room) {
@@ -201,6 +261,16 @@ public final class Windows {
         frame.setLocationRelativeTo(null);
         frame.addWindowListener(new WindowAdapter() {
             public void windowClosing(WindowEvent e) {
+                updates.close();
+                Updates.Package pkg=updates.ready();
+                if (installOnExit && pkg!=null) {
+                    try {
+                        Path root=Paths.get(System.getProperty("jpackage.app-path")).toRealPath().getParent();
+                        launchUpdate(root,pkg.file.toPath(),pkg.sha256,ProcessHandle.current().pid());
+                    } catch (Exception error) {
+                        JOptionPane.showMessageDialog(frame,"更新程序未能启动，将保留当前版本。");
+                    }
+                }
                 if (activeReceiver != null) activeReceiver.close();
                 frame.dispose();
                 System.exit(0);

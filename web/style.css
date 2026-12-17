@@ -377,8 +377,7 @@ button, input { -webkit-touch-callout:none; }
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
 }
-#music-url, #lx-token { margin:10px 0 4px; }
-#lx-token { width:100%; padding:12px; border:1px solid #414351; border-radius:12px; background:#161920; color:inherit; }
+#music-url { margin:10px 0 4px; }
 #music-qr, #soda-qr { width:min(210px,80%); margin:16px auto; border-radius:12px; }
 #music-qr:not([hidden]), #soda-qr:not([hidden]) { display:block; }
 #music-rows button { display:flex; text-align:left; justify-content:space-between; gap:12px; padding:13px 4px; width:100%; background:transparent; border-bottom:1px solid #ffffff14; border-radius:0; overflow-wrap:anywhere; }
@@ -390,7 +389,6 @@ button, input { -webkit-touch-callout:none; }
 #music-rows button::after { font-size:13px; }
 #music-rows button:hover { background:#ffffff06; }
 #music-qr,#soda-qr { background:white; padding:6px; }
-#lx-token { font-size:16px; }
 [data-sheet=music] .add-row button { padding:0 7px; }
 #music-out { flex:0 0 48px; }
 #music-status:empty { display:none; }

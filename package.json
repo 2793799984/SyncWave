@@ -1,6 +1,6 @@
 {
   "name": "syncwave",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Phone-hosted LAN listening rooms for Android, iOS and Windows",
   "type": "module",
@@ -11,6 +11,7 @@
     "build": "node scripts/build.mjs core",
     "android": "node scripts/build.mjs android",
     "windows": "node scripts/build.mjs windows",
+    "release": "npm run android && npm run windows && node scripts/sign-update.mjs",
     "start": "node scripts/build.mjs start",
     "test": "node scripts/build.mjs test",
     "test:browser": "node tests/browser.mjs",
