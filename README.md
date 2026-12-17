@@ -1,6 +1,8 @@
 # SyncWave
 
 在同一个 Wi-Fi 下组队听歌。一加等 Android 手机可以独立建房，iPhone 用 Safari 加入，Windows 也可以建房或加入。播放器、点歌、音量和调校使用中文界面。
+<img width="1365" height="855" alt="image" src="https://github.com/user-attachments/assets/122354a4-778a-4488-954a-f5acecfbb843" />
+
 
 ## 两部手机直接听
 
