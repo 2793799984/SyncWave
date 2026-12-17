@@ -2,10 +2,17 @@ name: Build iOS IPA
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
+    branches:
+      - main
     paths:
       - 'ios/**'
       - '.github/workflows/ios-ipa.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build-ipa:
@@ -47,3 +54,17 @@ jobs:
         with:
           name: SyncWave-iOS-IPA
           path: ios/SyncWave-iOS.ipa
+
+      - name: Attach SyncWave-iOS.ipa to Release
+        if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          else
+            TAG=$(gh release view --json tagName -q .tagName || true)
+          fi
+          if [ -n "$TAG" ]; then
+            gh release upload "$TAG" ios/SyncWave-iOS.ipa --clobber
+          fi
