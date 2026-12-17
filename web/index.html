@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111318">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="SyncWave">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>SyncWave · 同步听歌</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand"><img src="/icon.svg" alt="" width="36" height="36">SyncWave</div>
+    <div class="spacer"></div>
+    <button class="plain presence" id="network" title="查看设备"><span class="dot"></span><span id="online">连接中</span></button>
+    <button class="invite" id="invite"><i data-i="qr"></i><span>邀请设备</span></button>
+  </header>
+  <main id="main" hidden>
+    <section class="player panel" aria-label="播放器">
+      <div class="player-top">
+        <div class="eyebrow"><i data-i="wave"></i><span id="playing-status">就绪</span></div>
+        <button class="plain secondary small" id="source"><i data-i="radio"></i><span id="source-label">音源</span><i data-i="down"></i></button>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="halo"></div>
+        <div class="record"><div class="label"></div></div>
+        <div class="sleeve">
+          <canvas width="720" height="720" id="cover"></canvas>
+          <div class="imprint"><i data-i="mark"></i><span>SYNCWAVE</span></div>
+          <span class="art-no" id="art-no">01</span>
+        </div>
+      </div>
+      <div class="title">
+        <h1 id="track-title" dir="auto">潮汐序曲</h1>
+        <div id="track-detail" class="muted">SyncWave 原创试听</div>
+      </div>
+      <div class="transport">
+        <div class="timeline" id="timeline">
+          <input type="range" id="seek" min="0" max="32000" step="10" value="0" aria-label="播放进度">
+          <div class="times"><span id="elapsed">0:00</span><span id="duration">0:32</span></div>
+        </div>
+        <div id="live-meter" hidden><i data-i="radio"></i><span id="live-status">等待音源</span></div>
+        <div id="live-buttons" hidden>
+          <button id="media-prev" class="plain circle" aria-label="音源上一首"><i data-i="prev"></i></button>
+          <button id="media-toggle" class="soft">播放 / 暂停</button>
+          <button id="media-next" class="plain circle" aria-label="音源下一首"><i data-i="next"></i></button>
+        </div>
+        <div class="controls" id="transport">
+          <button class="plain circle dim" id="repeat" aria-label="列表循环" title="列表循环"><i data-i="repeat"></i></button>
+          <button class="plain circle skip" id="prev" aria-label="上一首"><i data-i="prev"></i></button>
+          <button class="play" id="play" aria-label="播放"><i data-i="play"></i></button>
+          <button class="plain circle skip" id="next" aria-label="下一首"><i data-i="next"></i></button>
+          <button class="plain circle dim" id="show-queue" title="播放队列" aria-label="播放队列"><i data-i="list"></i></button>
+        </div>
+        <div class="level-row">
+          <button class="plain" id="mute" aria-label="静音"><i data-i="volume"></i></button>
+          <label for="level">同步音量</label>
+          <input type="range" id="level" min="0" max="100" step="1" value="58" aria-label="同步音量">
+          <output for="level" id="percent">58%</output>
+        </div>
+      </div>
+      <button class="wide action" id="unlock-again" hidden>点按恢复声音</button>
+      <button class="wide action" id="retry" hidden>重新加载歌曲</button>
+    </section>
+
+    <aside>
+      <section class="panel devices" id="devices">
+        <div class="section-head"><h2>播放设备 <span class="count" id="device-count">0</span></h2>
+          <button id="adjust" class="plain accent small"><i data-i="sliders"></i>调校</button>
+        </div>
+        <ul id="members"></ul>
+        <button id="pair-phone" class="link-row" hidden><i data-i="add-device"></i>扫码添加另一台设备<i data-i="right"></i></button>
+      </section>
+
+      <section class="panel library" id="library">
+        <div class="section-head">
+          <h2>播放队列 <span class="count" id="queue-count"></span></h2>
+          <span id="queue-hint" class="small muted">从这里开始</span>
+          <button class="plain small secondary" id="demo"><i data-i="headphones"></i>试听</button>
+        </div>
+        <div class="add-row">
+          <button class="action" id="share"><i data-i="link"></i>分享点歌</button>
+          <button class="soft" id="add"><i data-i="plus"></i>添加歌曲</button>
+          <input id="files" type="file" accept="audio/*,.mp3,.wav,.flac,.aac,.m4a,.ogg,.aiff" multiple hidden>
+        </div>
+        <div id="upload" hidden><progress id="progress" max="100"></progress><span id="upload-label"></span></div>
+        <div id="request" hidden>
+          <div class="request-title"><span class="accent small" id="request-provider"></span>
+            <button class="plain circle" id="dismiss" aria-label="收起点歌请求"><i data-i="x"></i></button>
+          </div>
+          <strong id="request-title"></strong>
+          <p class="muted" id="request-info"></p>
+          <div class="request-actions"><button class="soft small" id="relay">实时转播</button>
+            <button class="soft small" id="music-request" hidden>解析点歌</button>
+            <button class="action small" id="open-link"><span>打开原 App</span><i data-i="external"></i></button>
+          </div>
+        </div>
+        <ul id="songs"></ul>
+        <div id="empty">
+          <button class="plain shortcut" id="quick-demo"><span class="mini-cover"><canvas width="120" height="120" id="sample-art"></canvas></span><span class="description"><b>潮汐序曲</b><small>原创试听 · 32 秒</small></span><i data-i="play"></i></button>
+          <button class="plain shortcut" id="quick-cast"><span class="tile"><i data-i="cast"></i></span><span class="description"><b>从音乐 App 投放</b><small>查看 DLNA 与实时转播</small></span><i data-i="right"></i></button>
+          <button class="plain shortcut" id="quick-check"><span class="tile"><i data-i="pulse"></i></span><span class="description"><b>检查设备同步</b><small>播放校准音，微调本机出声时间</small></span><i data-i="right"></i></button>
+        </div>
+      </section>
+    </aside>
+  </main>
+  <footer id="footer" hidden><span id="foot-status">同一 Wi-Fi · 局域网播放</span><button id="help" class="plain small"><i data-i="info"></i>使用帮助</button></footer>
+  <nav id="compact" aria-label="迷你播放器" hidden>
+    <button id="go-player" class="plain" aria-label="回到播放器"><canvas width="120" height="120" id="mini-art"></canvas><span class="description"><b id="mini-title"></b><small id="mini-status"></small></span></button>
+    <button class="plain circle" id="mini-play" aria-label="播放"><i data-i="play"></i></button>
+    <button class="plain circle" id="mini-share" aria-label="分享点歌"><i data-i="link"></i></button>
+    <button class="plain circle" id="mini-adjust" aria-label="调校本机"><i data-i="sliders"></i></button>
+  </nav>
+</div>
+<section id="gate">
+  <div class="gate-card">
+    <div class="signal"><img src="/icon.svg" alt="" width="68" height="68"></div>
+    <h1 id="gate-title">正在连接房间</h1>
+    <p id="gate-text" class="muted">请确保设备在同一个 Wi-Fi 下</p>
+    <form id="pair" hidden>
+      <input type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" id="pin" placeholder="六位房间码" aria-label="六位房间码" required>
+      <button type="submit" class="wide action">加入房间</button>
+    </form>
+    <button id="enter" class="wide action" hidden><i data-i="volume"></i>加入并开启声音</button>
+    <button id="recover" class="wide soft" hidden>重新连接</button>
+    <button id="re-pair" class="plain wide secondary" hidden>使用房间码配对</button>
+    <small>SyncWave &nbsp; · &nbsp; 局域网同步播放</small>
+  </div>
+</section>
+
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <div class="sheet-head"><h2 id="sheet-title"></h2><button aria-label="关闭" id="close" class="plain circle"><i data-i="x"></i></button></div>
+  <div id="sheet-body">
+    <section data-sheet="invite" data-title="邀请设备">
+      <div class="tabs" id="install-tabs" hidden><button id="tab-listen" aria-pressed="true">加入房间</button><button id="tab-apk" aria-pressed="false">安装安卓版</button></div>
+      <p id="qr-detail">两台设备连同一个 Wi-Fi，用系统相机扫码加入。iPhone 请在 Safari 打开。</p>
+      <canvas id="qr" aria-label="房间邀请二维码" width="384" height="384"></canvas>
+      <div id="no-wifi" class="note" hidden>暂未找到可用的局域网地址，请连接 Wi-Fi，或开启热点并让另一台手机连接。</div>
+      <div id="address-box">
+        <select id="address" aria-label="局域网地址"></select>
+        <div class="setting" id="pin-box"><span>房间码</span><b id="room-code"></b></div>
+        <button id="copy" class="wide soft"><i data-i="copy"></i><span id="copy-title">复制邀请链接</span></button>
+      </div>
+      <p class="fine" id="qr-note">也可在另一台设备打开上面的地址，输入房间码。请只把链接和房间码交给信任的人。</p>
+    </section>
+    <section data-sheet="adjust" data-title="调校本机">
+      <label class="field">设备名称<input type="text" id="name" maxlength="28" autocomplete="off"></label>
+      <div class="metrics"><div><small>网络往返</small><b id="ping-stat"></b></div><div><small>输出估算</small><b id="output-stat"></b></div><div><small>进度偏差</small><b id="drift-stat"></b></div></div>
+      <div class="setting"><label for="delay">出声时间微调</label><output id="delay-val"></output></div>
+      <div class="nudge"><button class="soft" id="earlier">−1</button><input type="range" id="delay" min="-250" max="250" step="1"><button class="soft" id="later">+1</button></div>
+      <p class="fine">本机比另一台先响就调正值，后响就调负值。进度偏差是播放器估算，不含扬声器的实际声学时差。</p>
+      <div class="setting"><label for="trim">本机音量比例</label><output id="trim-val"></output></div>
+      <input type="range" id="trim" min="0" max="100" step="1">
+      <div id="jitter-box">
+        <div class="setting"><label for="jitter">转播缓冲</label><output id="jitter-val"></output></div>
+        <input type="range" id="jitter" min="20" max="260" step="5">
+        <p class="fine">仅用于实时转播。减小缓冲可降低延迟，卡顿时请增大。</p>
+      </div>
+      <div class="add-row"><button class="soft" id="reset">恢复默认</button><button class="action" id="tick"><i data-i="pulse"></i>播放校准音</button></div>
+      <div id="automatic" hidden>
+        <button class="wide soft" id="calibrate"><i data-i="wave"></i>多机自动声学校准</button>
+        <p class="fine">支持 2–12 台设备自动对齐（多台接收机时以首台接收机为基准依次校准）。靠近放置并保持安静，每台约 4 秒，录音仅本机分析不保存。</p>
+      </div>
+    </section>
+    <section data-sheet="share" data-title="分享点歌">
+      <button class="wide soft" id="music-share" hidden>网易云 / 汽水 · 解析链接与我的歌单</button>
+      <div class="tabs"><button id="tab-share" aria-pressed="true">音乐 App</button><button id="tab-direct" aria-pressed="false">音频直链</button></div>
+      <p id="paste-tip"></p>
+      <textarea id="paste" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴分享文案或链接" aria-label="歌曲链接"></textarea>
+      <p id="link-note" class="fine"></p>
+      <button id="submit-link" class="wide action">发送到房间</button>
+      <button id="cast-help" class="plain wide secondary"><i data-i="cast"></i>使用 DLNA 投放</button>
+    </section>
+    <section data-sheet="music" data-title="在线音乐">
+      <div class="tabs"><button id="cloud" aria-pressed="true">网易云音乐</button><button id="soda" aria-pressed="false">汽水音乐</button></div>
+      <p id="music-tip"></p>
+      <input type="text" id="music-url" autocomplete="off" placeholder="粘贴歌曲或歌单分享链接" aria-label="音乐链接">
+      <button class="wide soft" id="resolve">解析链接</button>
+      <input type="password" id="lx-token" autocomplete="off" placeholder="本机 LX Server 用户令牌" aria-label="LX 用户令牌" hidden>
+      <div class="add-row"><button class="action" id="music-lists">我的歌单</button><button class="soft" id="music-login">扫码登录</button><button class="plain secondary" id="music-out">断开</button></div>
+      <canvas id="music-qr" hidden></canvas><img hidden id="soda-qr" alt="汽水登录二维码">
+      <p class="fine">仅建房端能查看歌单。选歌后，房间成员可获取这首歌的音频。断开会清除本房间的登录信息，LX 上的绑定需单独解除。</p>
+      <p role="status" id="music-status"></p>
+      <button class="plain secondary" id="music-back" hidden>‹ 返回歌单</button>
+      <div id="music-rows"></div>
+      <button class="wide soft" id="music-more" hidden>加载更多</button>
+    </section>
+    <section data-sheet="source" data-title="音源与转播">
+      <button class="wide soft" id="music-source" hidden>在线音乐 · 网易云 / 汽水歌单</button>
+      <div class="option"><i data-i="music"></i><div><b>同步播放</b><p>导入本地音乐或音频直链，各设备预先缓冲，按同一时间线播放。适合追求低时差。</p></div></div>
+      <button id="source-add" class="wide soft"><i data-i="plus"></i>选择本机歌曲</button>
+      <div class="option"><i data-i="cast"></i><div><b>DLNA 投放</b><p id="cast-note"></p></div></div>
+      <button id="cast-toggle" class="wide soft">开启 DLNA</button>
+      <div class="option"><i data-i="radio"></i><div><b>Android 实时转播</b><p id="live-note"></p></div></div>
+      <label class="checkbox" id="link-hardware"><input type="checkbox" id="hardware">允许房间调节建房手机的系统媒体音量</label>
+      <label class="checkbox" id="link-keys"><input type="checkbox" id="keys">允许房间遥控当前音乐 App 的播放和切歌</label>
+      <button id="live-toggle" class="wide action">开始实时转播</button>
+      <p id="live-limit" class="fine">仅采集允许共享的媒体音频，不采集麦克风或画面。原 App 先在一加出声，其他设备会略晚，无法保证无回声。</p>
+      <button id="native-join" class="wide soft" hidden><i data-i="headphones"></i>加入其他房间 · UDP 接收</button>
+    </section>
+    <section data-sheet="help" data-title="使用帮助">
+      <h3>iPhone 点歌，两部手机一起听</h3>
+      <p>在一加打开 SyncWave，点「邀请设备」。让 iPhone 用相机扫码，在 Safari 点「加入并开启声音」。两台手机都保持连接，电脑可以关机。</p>
+      <h3>从网易云、QQ 音乐或汽水音乐选歌</h3>
+      <p>若原 App 支持 DLNA，在建房端的「音源」开启后选择 SyncWave 投放，回到 Safari。只支持可正常读取的音频。AirPlay 和 QPlay 专用设备不通用。</p>
+      <p>建房端可从「音源 → 在线音乐」打开网易云和汽水歌单，也可在点歌请求上点「解析点歌」。汽水仅提供公开试听。无法播放的歌曲可在一加开启实时转播，再点「打开原 App」播放，原 App 可以禁止转播。</p>
+      <h3>减少延迟和回声</h3>
+      <p>优先使用「添加歌曲」或可直接读取的音频，用内置扬声器、稳定的 Wi-Fi。点「调校」播放节拍，逐台微调。同步音量只控制播放器增益，两台手机系统音量需分别设好。</p>
+      <h3>连接、隐私和退出</h3>
+      <p>不要使用访客网络或开启设备隔离。Windows 防火墙仅放行受信任的专用网络。局域网 HTTP 未加密，同房间成员可控制播放、获取队列文件。关闭建房服务会清空本次临时队列。</p>
+      <p>iPhone 请保持 Safari 在前台。锁屏、来电、蓝牙切换可能暂停播放，返回后可点按恢复。请勿公开二维码和房间码。</p>
+      <button class="wide soft" id="exit">退出房间</button>
+    </section>
+  </div>
+</dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<noscript>需要在浏览器中启用 JavaScript 才能使用 SyncWave。</noscript>
+</body>
+</html>

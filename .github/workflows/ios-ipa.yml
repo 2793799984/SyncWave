@@ -1,0 +1,49 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-ipa.yml'
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project SyncWaveiOS.xcodeproj \
+            -scheme SyncWaveiOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        working-directory: ios
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/SyncWaveiOS.app dist/Payload/
+          cd dist && zip -r -y ../SyncWave-iOS.ipa Payload
+
+      - name: Upload SyncWave-iOS.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: SyncWave-iOS-IPA
+          path: ios/SyncWave-iOS.ipa

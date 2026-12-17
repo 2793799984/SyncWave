@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.syncwave.probe">
+    <application android:label="SyncWave QA" android:allowAudioPlaybackCapture="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".Tone" android:exported="true" />
+    </application>
+</manifest>

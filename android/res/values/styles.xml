@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <style name="SyncTheme" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:fontFamily">sans</item>
+    <item name="android:alertDialogTheme">@style/SyncDialog</item>
+    <item name="android:colorAccent">#ff9071</item>
+    <item name="android:windowBackground">#111318</item>
+    <item name="android:statusBarColor">#111318</item>
+    <item name="android:navigationBarColor">#111318</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:windowLightNavigationBar">false</item>
+  </style>
+  <style name="SyncDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+    <item name="android:colorAccent">#ff987c</item>
+    <item name="android:windowBackground">@drawable/dialog_panel</item>
+    <item name="android:windowMinWidthMinor">92%</item>
+    <item name="android:windowMinWidthMajor">58%</item>
+    <item name="android:textColorPrimary">#f4f4f6</item>
+    <item name="android:textColorSecondary">#b7bdcc</item>
+  </style>
+</resources>

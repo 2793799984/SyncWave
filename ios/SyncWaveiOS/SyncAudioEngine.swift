@@ -1,0 +1,219 @@
+import AVFoundation
+import Foundation
+import os
+
+final class SyncAudioEngine: @unchecked Sendable {
+    static let rate: Double = 48000.0
+    private static let ringSize = 65536
+    private static let ringMask = ringSize - 1
+
+    private var lock = os_unfair_lock()
+    private var leftRing = [Float](repeating: 0, count: ringSize)
+    private var rightRing = [Float](repeating: 0, count: ringSize)
+    private var originRoomMs = 0.0
+    private var playDelayMs = 80.0
+    private var maxWrittenIdx: Int64 = .min
+    private var readPos = 0.0
+    private var integral = 0.0
+    private var hasOrigin = false
+    private var primed = false
+    private var lastPushMs = 0.0
+    private var fadeLevel: Float = 0
+
+    private var probeAtRoomMs = -1.0
+    private var probeUp = false
+
+    private(set) var lastErrorMs = 0.0
+    private(set) var outputLatencyMs = 20.0
+    var acousticOffsetMs = 0.0
+    var gain: Float = 0.65
+
+    private let clock: ClockFilter
+    private let engine = AVAudioEngine()
+    private var sourceNode: AVAudioSourceNode?
+
+    init(clock: ClockFilter) {
+        self.clock = clock
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.refreshLatency() }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            if let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               type == AVAudioSession.InterruptionType.ended.rawValue {
+                try? self?.start()
+            }
+        }
+    }
+
+    func start() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setPreferredSampleRate(Self.rate)
+        try session.setPreferredIOBufferDuration(0.005)
+        try session.setActive(true)
+        refreshLatency()
+        if sourceNode == nil {
+            let fmt = AVAudioFormat(standardFormatWithSampleRate: Self.rate, channels: 2)!
+            let node = AVAudioSourceNode(format: fmt) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
+                self?.render(frameCount: Int(frameCount), abl: UnsafeMutableAudioBufferListPointer(audioBufferList))
+                return noErr
+            }
+            sourceNode = node
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: fmt)
+        }
+        if !engine.isRunning { try engine.start() }
+    }
+
+    func stop() {
+        engine.stop()
+        os_unfair_lock_lock(&lock)
+        resetLocked()
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func refreshLatency() {
+        let s = AVAudioSession.sharedInstance()
+        let lat = (s.outputLatency + s.ioBufferDuration) * 1000.0
+        if lat > 2.0 && lat < 300.0 { outputLatencyMs = lat }
+    }
+
+    func triggerProbe(atRoomMs: Double, up: Bool) {
+        os_unfair_lock_lock(&lock)
+        probeAtRoomMs = atRoomMs; probeUp = up
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func pushPcm16(captureMs: Double, targetDelayMs: Double, data: Data, offset: Int, frames: Int) {
+        guard frames > 0, frames <= 4800, data.count >= offset + frames * 4 else { return }
+        os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+        let startIdx = prepareWriteLocked(captureMs: captureMs, targetDelayMs: targetDelayMs, frames: frames)
+        data.withUnsafeBytes { raw in
+            let base = raw.baseAddress!.advanced(by: offset).assumingMemoryBound(to: Int16.self)
+            for i in 0..<frames {
+                let idx = Int((startIdx + Int64(i)) & Int64(Self.ringMask))
+                leftRing[idx] = Float(Int16(littleEndian: base[i * 2])) / 32768.0
+                rightRing[idx] = Float(Int16(littleEndian: base[i * 2 + 1])) / 32768.0
+            }
+        }
+    }
+
+    func pushFloats(captureMs: Double, targetDelayMs: Double, left: [Float], right: [Float]) {
+        let frames = min(left.count, right.count)
+        guard frames > 0, frames <= 4800 else { return }
+        os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+        let startIdx = prepareWriteLocked(captureMs: captureMs, targetDelayMs: targetDelayMs, frames: frames)
+        for i in 0..<frames {
+            let idx = Int((startIdx + Int64(i)) & Int64(Self.ringMask))
+            leftRing[idx] = left[i]; rightRing[idx] = right[i]
+        }
+    }
+
+    private func resetLocked() {
+        for i in 0..<Self.ringSize { leftRing[i] = 0; rightRing[i] = 0 }
+        hasOrigin = false; primed = false; maxWrittenIdx = .min
+        readPos = 0; integral = 0; lastErrorMs = 0; fadeLevel = 0
+    }
+
+    private func prepareWriteLocked(captureMs: Double, targetDelayMs: Double, frames: Int) -> Int64 {
+        let nowMs = ClockFilter.monotonicMs()
+        if targetDelayMs.isFinite, targetDelayMs >= 30, targetDelayMs <= 400 {
+            playDelayMs = hasOrigin ? playDelayMs * 0.9 + targetDelayMs * 0.1 : targetDelayMs
+        }
+        if !hasOrigin || (nowMs - lastPushMs) > 600.0 {
+            resetLocked(); originRoomMs = captureMs; hasOrigin = true; maxWrittenIdx = 0
+        }
+        lastPushMs = nowMs
+        var startIdx = Int64(((captureMs - originRoomMs) * (Self.rate / 1000.0)).rounded())
+        if startIdx - maxWrittenIdx > Int64(Self.ringSize / 2) || maxWrittenIdx - startIdx > Int64(Self.ringSize / 2) {
+            resetLocked(); originRoomMs = captureMs; hasOrigin = true; startIdx = 0; maxWrittenIdx = 0
+        }
+        if startIdx > maxWrittenIdx {
+            let gap = min(startIdx - maxWrittenIdx, Int64(Self.ringSize))
+            for g in 0..<gap {
+                let idx = Int((maxWrittenIdx + g) & Int64(Self.ringMask))
+                leftRing[idx] = 0; rightRing[idx] = 0
+            }
+        }
+        if startIdx + Int64(frames) > maxWrittenIdx { maxWrittenIdx = startIdx + Int64(frames) }
+        return startIdx
+    }
+
+    private func render(frameCount: Int, abl: UnsafeMutableAudioBufferListPointer) {
+        guard abl.count >= 2,
+              let outL = abl[0].mData?.assumingMemoryBound(to: Float.self),
+              let outR = abl[1].mData?.assumingMemoryBound(to: Float.self) else { return }
+        let nowMs = ClockFilter.monotonicMs()
+        let roomNow = clock.nowMs(nowMs)
+        let hwLat = outputLatencyMs
+        let rawSpeakerMs = roomNow + hwLat
+        let speakerRoomMs = rawSpeakerMs - acousticOffsetMs
+        let vol = gain
+
+        os_unfair_lock_lock(&lock)
+        let active = hasOrigin && (nowMs - lastPushMs) <= 350.0
+        var hasAudio = false
+        if active {
+            let desiredIdx = (speakerRoomMs - originRoomMs - playDelayMs) * (Self.rate / 1000.0)
+            if desiredIdx >= 0 && desiredIdx <= Double(maxWrittenIdx - 2) {
+                hasAudio = true
+                var errMs = primed ? (desiredIdx - readPos) / (Self.rate / 1000.0) : 0.0
+                if !primed || abs(errMs) > 35.0 {
+                    readPos = desiredIdx; integral = 0; primed = true; fadeLevel = 0; errMs = 0
+                }
+                let e = abs(errMs) < 0.4 ? 0.0 : errMs
+                integral = max(-40.0, min(40.0, integral + e * (Double(frameCount) / Self.rate)))
+                let rate = 1.0 + max(-0.003, min(0.003, e * 0.00030 + integral * 0.00004))
+                lastErrorMs = errMs
+                let stepFade: Float = 1.0 / 192.0
+                for i in 0..<frameCount {
+                    let i0 = Int64(floor(readPos))
+                    if i0 < 0 || i0 + 1 >= maxWrittenIdx {
+                        outL[i] = 0; outR[i] = 0
+                        fadeLevel = max(0, fadeLevel - stepFade * 2)
+                    } else {
+                        let frac = Float(readPos - Double(i0))
+                        let p0 = Int(i0 & Int64(Self.ringMask)), p1 = Int((i0 + 1) & Int64(Self.ringMask))
+                        fadeLevel = min(1, fadeLevel + stepFade)
+                        let g = vol * fadeLevel
+                        outL[i] = (leftRing[p0] + (leftRing[p1] - leftRing[p0]) * frac) * g
+                        outR[i] = (rightRing[p0] + (rightRing[p1] - rightRing[p0]) * frac) * g
+                    }
+                    readPos += rate
+                }
+            }
+        }
+        if !hasAudio {
+            for i in 0..<frameCount { outL[i] = 0; outR[i] = 0 }
+            primed = false; fadeLevel = 0; lastErrorMs = 0
+        }
+        let pStart = probeAtRoomMs, pUp = probeUp
+        if pStart >= 0 && rawSpeakerMs > pStart + 2100.0 { probeAtRoomMs = -1.0 }
+        os_unfair_lock_unlock(&lock)
+
+        if pStart >= 0 {
+            let pg = max(0.25, vol)
+            for i in 0..<frameCount {
+                let t = rawSpeakerMs + Double(i) / (Self.rate / 1000.0)
+                for k in 0..<3 {
+                    let rel = (t - (pStart + Double(k) * 900.0)) / 1000.0
+                    if rel >= 0 && rel < 0.045 {
+                        let s = Float(Self.chirp(seconds: rel, up: pUp) * 0.56) * pg
+                        outL[i] = max(-1, min(1, outL[i] + s))
+                        outR[i] = max(-1, min(1, outR[i] + s))
+                    }
+                }
+            }
+        }
+    }
+
+    private static func chirp(seconds t: Double, up: Bool) -> Double {
+        let len = 0.045
+        let a = up ? 900.0 : 3300.0, b = up ? 3300.0 : 900.0
+        let phase = 2.0 * .pi * (a * t + (b - a) * t * t / (2.0 * len))
+        let w = sin(.pi * t / len)
+        return sin(phase) * w * w
+    }
+}
