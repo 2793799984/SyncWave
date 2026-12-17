@@ -15,8 +15,10 @@
   <key>UIBackgroundModes</key>
   <array><string>audio</string></array>
   <key>UILaunchScreen</key><dict/>
+  <key>NSCameraUsageDescription</key>
+  <string>SyncWave 需要使用相机扫描建房设备的房间二维码以快速加入。</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>SyncWave 需要访问局域网以连接房主设备并接收低延迟同步音频。</string>
+  <string>SyncWave 需要访问局域网以连接房主设备，实现同步听歌、点歌传歌与低延迟实时转播。</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>

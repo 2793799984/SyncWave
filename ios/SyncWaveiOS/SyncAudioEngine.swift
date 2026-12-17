@@ -23,33 +23,57 @@ final class SyncAudioEngine: @unchecked Sendable {
     private var probeAtRoomMs = -1.0
     private var probeUp = false
 
+    private var liveMode = false
+    private var trackId = ""
+    private var trackLeft: [Float] = []
+    private var trackRight: [Float] = []
+    private var trackPlaying = false
+    private var trackAtRoomMs = 0.0
+    private var trackPosMs = 0.0
+    private var trackStopAtRoomMs = -1.0
+    private var trackReadPos = 0.0
+    private var trackIntegral = 0.0
+    private var trackPrimed = false
+    private var trackFade: Float = 0
+    private var smoothGain: Float = 0.65
+
     private(set) var lastErrorMs = 0.0
     private(set) var outputLatencyMs = 20.0
     var acousticOffsetMs = 0.0
+    var jitterMs = 55.0
     var gain: Float = 0.65
+    var onEngineStateChanged: ((Bool) -> Void)?
 
     private let clock: ClockFilter
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
 
+    var isRunning: Bool { engine.isRunning }
+
     init(clock: ClockFilter) {
         self.clock = clock
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.refreshLatency() }
+        ) { [weak self] _ in
+            self?.refreshLatency()
+        }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
-            if let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-               type == AVAudioSession.InterruptionType.ended.rawValue {
-                try? self?.start()
+            guard let self else { return }
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if type == AVAudioSession.InterruptionType.began.rawValue {
+                self.onEngineStateChanged?(false)
+            } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                let ok = (try? self.start()) != nil
+                self.onEngineStateChanged?(ok && self.engine.isRunning)
             }
         }
     }
 
     func start() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try session.setCategory(.playback, mode: .default, options: [])
         try session.setPreferredSampleRate(Self.rate)
         try session.setPreferredIOBufferDuration(0.005)
         try session.setActive(true)
@@ -65,12 +89,85 @@ final class SyncAudioEngine: @unchecked Sendable {
             engine.connect(node, to: engine.mainMixerNode, format: fmt)
         }
         if !engine.isRunning { try engine.start() }
+        onEngineStateChanged?(engine.isRunning)
     }
 
     func stop() {
         engine.stop()
         os_unfair_lock_lock(&lock)
         resetLocked()
+        trackPlaying = false
+        trackPrimed = false
+        trackFade = 0
+        trackStopAtRoomMs = -1
+        os_unfair_lock_unlock(&lock)
+        onEngineStateChanged?(false)
+    }
+
+    func setLiveMode(_ live: Bool) {
+        os_unfair_lock_lock(&lock)
+        if liveMode != live {
+            liveMode = live
+            resetLocked()
+            trackPlaying = false
+            trackPrimed = false
+            trackFade = 0
+            trackStopAtRoomMs = -1
+        }
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func resetLive() {
+        os_unfair_lock_lock(&lock)
+        resetLocked()
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func loadTrack(id: String, audio: DecodedAudio) {
+        os_unfair_lock_lock(&lock)
+        trackId = id
+        trackLeft = audio.left
+        trackRight = audio.right
+        trackPrimed = false
+        trackIntegral = 0
+        trackFade = 0
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func clearTrack() {
+        os_unfair_lock_lock(&lock)
+        trackId = ""
+        trackLeft = []
+        trackRight = []
+        trackPlaying = false
+        trackPrimed = false
+        trackFade = 0
+        trackStopAtRoomMs = -1
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func updateTrackSchedule(trackId: String, mode: String, atRoomMs: Double, posMs: Double) {
+        os_unfair_lock_lock(&lock)
+        guard !liveMode, self.trackId == trackId, !trackLeft.isEmpty else {
+            trackPlaying = false
+            trackStopAtRoomMs = -1
+            os_unfair_lock_unlock(&lock)
+            return
+        }
+        if mode == "playing" {
+            let changed = !trackPlaying || abs(trackAtRoomMs - atRoomMs) > 1.0 || abs(trackPosMs - posMs) > 1.0
+            trackPlaying = true
+            trackAtRoomMs = atRoomMs
+            trackPosMs = posMs
+            trackStopAtRoomMs = -1
+            if changed { trackPrimed = false; trackIntegral = 0 }
+        } else if mode == "paused", trackPlaying, atRoomMs > 0 {
+            trackStopAtRoomMs = atRoomMs
+        } else {
+            trackPlaying = false
+            trackPrimed = false
+            trackStopAtRoomMs = -1
+        }
         os_unfair_lock_unlock(&lock)
     }
 
@@ -150,51 +247,33 @@ final class SyncAudioEngine: @unchecked Sendable {
         let hwLat = outputLatencyMs
         let rawSpeakerMs = roomNow + hwLat
         let speakerRoomMs = rawSpeakerMs - acousticOffsetMs
-        let vol = gain
+        let targetGain = gain
 
         os_unfair_lock_lock(&lock)
-        let active = hasOrigin && (nowMs - lastPushMs) <= 350.0
-        var hasAudio = false
-        if active {
-            let desiredIdx = (speakerRoomMs - originRoomMs - playDelayMs) * (Self.rate / 1000.0)
-            if desiredIdx >= 0 && desiredIdx <= Double(maxWrittenIdx - 2) {
-                hasAudio = true
-                var errMs = primed ? (desiredIdx - readPos) / (Self.rate / 1000.0) : 0.0
-                if !primed || abs(errMs) > 35.0 {
-                    readPos = desiredIdx; integral = 0; primed = true; fadeLevel = 0; errMs = 0
-                }
-                let e = abs(errMs) < 0.4 ? 0.0 : errMs
-                integral = max(-40.0, min(40.0, integral + e * (Double(frameCount) / Self.rate)))
-                let rate = 1.0 + max(-0.003, min(0.003, e * 0.00030 + integral * 0.00004))
-                lastErrorMs = errMs
-                let stepFade: Float = 1.0 / 192.0
-                for i in 0..<frameCount {
-                    let i0 = Int64(floor(readPos))
-                    if i0 < 0 || i0 + 1 >= maxWrittenIdx {
-                        outL[i] = 0; outR[i] = 0
-                        fadeLevel = max(0, fadeLevel - stepFade * 2)
-                    } else {
-                        let frac = Float(readPos - Double(i0))
-                        let p0 = Int(i0 & Int64(Self.ringMask)), p1 = Int((i0 + 1) & Int64(Self.ringMask))
-                        fadeLevel = min(1, fadeLevel + stepFade)
-                        let g = vol * fadeLevel
-                        outL[i] = (leftRing[p0] + (leftRing[p1] - leftRing[p0]) * frac) * g
-                        outR[i] = (rightRing[p0] + (rightRing[p1] - rightRing[p0]) * frac) * g
-                    }
-                    readPos += rate
-                }
-            }
+        let hasAudio: Bool
+        if liveMode {
+            hasAudio = renderLiveLocked(
+                frameCount: frameCount, outL: outL, outR: outR,
+                nowMs: nowMs, speakerRoomMs: speakerRoomMs, targetGain: targetGain
+            )
+        } else {
+            hasAudio = renderTrackLocked(
+                frameCount: frameCount, outL: outL, outR: outR,
+                speakerRoomMs: speakerRoomMs, targetGain: targetGain
+            )
         }
         if !hasAudio {
             for i in 0..<frameCount { outL[i] = 0; outR[i] = 0 }
-            primed = false; fadeLevel = 0; lastErrorMs = 0
+            smoothGain = targetGain
+            if liveMode { primed = false; fadeLevel = 0; lastErrorMs = 0 }
+            else { trackPrimed = false; trackFade = 0; lastErrorMs = 0 }
         }
         let pStart = probeAtRoomMs, pUp = probeUp
         if pStart >= 0 && rawSpeakerMs > pStart + 2100.0 { probeAtRoomMs = -1.0 }
         os_unfair_lock_unlock(&lock)
 
         if pStart >= 0 {
-            let pg = max(0.25, vol)
+            let pg = max(0.25, targetGain)
             for i in 0..<frameCount {
                 let t = rawSpeakerMs + Double(i) / (Self.rate / 1000.0)
                 for k in 0..<3 {
@@ -207,6 +286,103 @@ final class SyncAudioEngine: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func renderLiveLocked(
+        frameCount: Int,
+        outL: UnsafeMutablePointer<Float>,
+        outR: UnsafeMutablePointer<Float>,
+        nowMs: Double,
+        speakerRoomMs: Double,
+        targetGain: Float
+    ) -> Bool {
+        guard hasOrigin, (nowMs - lastPushMs) <= 350.0 else { return false }
+        let effectiveDelay = max(playDelayMs, jitterMs)
+        let desiredIdx = (speakerRoomMs - originRoomMs - effectiveDelay) * (Self.rate / 1000.0)
+        guard desiredIdx >= 0, desiredIdx <= Double(maxWrittenIdx - 2) else { return false }
+
+        var errMs = primed ? (desiredIdx - readPos) / (Self.rate / 1000.0) : 0.0
+        if !primed || abs(errMs) > 35.0 {
+            readPos = desiredIdx; integral = 0; primed = true; fadeLevel = 0; errMs = 0
+        }
+        let e = abs(errMs) < 0.4 ? 0.0 : errMs
+        integral = max(-40.0, min(40.0, integral + e * (Double(frameCount) / Self.rate)))
+        let rate = 1.0 + max(-0.003, min(0.003, e * 0.00030 + integral * 0.00004))
+        lastErrorMs = errMs
+        let stepFade: Float = 1.0 / 192.0
+        for i in 0..<frameCount {
+            smoothGain += (targetGain - smoothGain) * 0.015
+            let i0 = Int64(floor(readPos))
+            if i0 < 0 || i0 + 1 >= maxWrittenIdx {
+                outL[i] = 0; outR[i] = 0
+                fadeLevel = max(0, fadeLevel - stepFade * 2)
+            } else {
+                let frac = Float(readPos - Double(i0))
+                let p0 = Int(i0 & Int64(Self.ringMask)), p1 = Int((i0 + 1) & Int64(Self.ringMask))
+                fadeLevel = min(1, fadeLevel + stepFade)
+                let g = smoothGain * fadeLevel
+                outL[i] = (leftRing[p0] + (leftRing[p1] - leftRing[p0]) * frac) * g
+                outR[i] = (rightRing[p0] + (rightRing[p1] - rightRing[p0]) * frac) * g
+            }
+            readPos += rate
+        }
+        return true
+    }
+
+    private func renderTrackLocked(
+        frameCount: Int,
+        outL: UnsafeMutablePointer<Float>,
+        outR: UnsafeMutablePointer<Float>,
+        speakerRoomMs: Double,
+        targetGain: Float
+    ) -> Bool {
+        guard trackPlaying, !trackLeft.isEmpty else { return false }
+        let total = trackLeft.count
+        if trackStopAtRoomMs >= 0 && speakerRoomMs >= trackStopAtRoomMs {
+            trackPlaying = false
+            trackStopAtRoomMs = -1
+            return false
+        }
+        let samplesPerMs = Self.rate / 1000.0
+        let desiredIdx = (trackPosMs + (speakerRoomMs - trackAtRoomMs)) * samplesPerMs
+        if desiredIdx + Double(frameCount) <= 0 || desiredIdx >= Double(total - 1) {
+            return false
+        }
+        var errMs = trackPrimed ? (desiredIdx - trackReadPos) / samplesPerMs : 0.0
+        if !trackPrimed || abs(errMs) > 45.0 {
+            trackReadPos = desiredIdx
+            trackIntegral = 0
+            trackPrimed = true
+            trackFade = 0
+            errMs = 0
+        }
+        let e = abs(errMs) < 0.8 ? 0.0 : errMs
+        trackIntegral = max(-40.0, min(40.0, trackIntegral + e * (Double(frameCount) / Self.rate)))
+        let rate = 1.0 + max(-0.004, min(0.004, e * 0.00028 + trackIntegral * 0.00003))
+        lastErrorMs = errMs
+        let stepFade: Float = 1.0 / 240.0
+        for i in 0..<frameCount {
+            smoothGain += (targetGain - smoothGain) * 0.015
+            let sampleRoomMs = speakerRoomMs + Double(i) / samplesPerMs
+            if trackStopAtRoomMs >= 0 && sampleRoomMs >= trackStopAtRoomMs {
+                outL[i] = 0; outR[i] = 0
+                trackFade = max(0, trackFade - stepFade * 4)
+            } else {
+                let i0 = Int(floor(trackReadPos))
+                if i0 < 0 || i0 + 1 >= total {
+                    outL[i] = 0; outR[i] = 0
+                    trackFade = max(0, trackFade - stepFade * 2)
+                } else {
+                    let frac = Float(trackReadPos - Double(i0))
+                    trackFade = min(1, trackFade + stepFade)
+                    let g = smoothGain * trackFade
+                    outL[i] = (trackLeft[i0] + (trackLeft[i0 + 1] - trackLeft[i0]) * frac) * g
+                    outR[i] = (trackRight[i0] + (trackRight[i0 + 1] - trackRight[i0]) * frac) * g
+                }
+            }
+            trackReadPos += rate
+        }
+        return true
     }
 
     private static func chirp(seconds t: Double, up: Bool) -> Double {

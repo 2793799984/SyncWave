@@ -1,233 +1,473 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var client = SyncClient()
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var address = ""
     @State private var pin = ""
-    @State private var showDetails = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var showFilePicker = false
+    @State private var showMiniBar = false
     @FocusState private var field: Field?
+
     private enum Field { case address, pin }
-    private let coral = Color(red: 1, green: 0.57, blue: 0.44)
-    private let mint = Color(red: 0.46, green: 0.88, blue: 0.72)
+
     private var raw: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var invited: Bool {
         guard let i = raw.firstIndex(of: "#") else { return false }
-        return !["", "key="].contains(String(raw[raw.index(after: i)...]))
+        let frag = String(raw[raw.index(after: i)...])
+        return !frag.isEmpty && frag != "key="
     }
     private var canJoin: Bool { !raw.isEmpty && (invited || pin.count == 6) }
+    private var inRoom: Bool {
+        if case .lost = client.phase { return false }
+        return client.connected || client.roomState != nil
+    }
+
+    private var allowedAudioTypes: [UTType] {
+        var types: [UTType] = [.audio, .mp3, .wav, .mpeg4Audio, .aiff]
+        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
+        if let ogg = UTType(filenameExtension: "ogg") { types.append(ogg) }
+        return types
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color(red: 0.065, green: 0.072, blue: 0.092).ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 16) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "waveform").bold().foregroundColor(.black)
-                                .frame(width: 36, height: 36).background(coral, in: RoundedRectangle(cornerRadius: 11))
-                            Text("SyncWave").font(.title2.bold())
-                            Spacer()
-                            Label(client.connected ? "已连接" : "未连接", systemImage: "circle.fill")
-                                .font(.caption).foregroundColor(client.connected ? mint : .secondary)
-                        }.padding(.vertical, 6)
-                        receiver
-                        mixer
-                        diagnostics
-                        ReleaseNotice()
-                    }
-                    .frame(maxWidth: 560)
-                    .padding(18)
-                    .frame(maxWidth: .infinity)
-                }.scrollDismissesKeyboard(.interactively)
+        ZStack {
+            SWTheme.bg.ignoresSafeArea()
+            if inRoom {
+                roomView
+            } else {
+                gateView
             }
+
+            if let toast = client.toastMessage {
+                VStack {
+                    Spacer()
+                    Text(toast)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color(red: 0.16, green: 0.17, blue: 0.21), in: Capsule())
+                        .overlay(Capsule().stroke(.white.opacity(0.12)))
+                        .shadow(color: .black.opacity(0.4), radius: 12, y: 6)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, showMiniBar && inRoom ? 82 : 24)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: client.toastMessage)
+        .tint(SWTheme.coral)
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active { client.handleForeground() }
+        }
+        .sheet(item: $activeSheet) { sheet in
+            sheetContent(sheet)
+        }
+        .fileImporter(
+            isPresented: $showFilePicker,
+            allowedContentTypes: allowedAudioTypes,
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                Task { await client.uploadFiles(urls) }
+            case .failure(let err):
+                client.showToast("选择文件失败：\(err.localizedDescription)")
+            }
+        }
+    }
+}
+
+private extension ContentView {
+    @ViewBuilder
+    func sheetContent(_ sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .invite:
+            InviteSheet(client: client)
+        case .adjust:
+            AdjustSheet(client: client)
+        case .share:
+            ShareSheet(client: client) { activeSheet = .source }
+        case .source:
+            SourceSheet(client: client) { showFilePicker = true }
+        case .help:
+            HelpSheet(client: client)
+        case .scanner:
+            QRScannerSheet { scanned in
+                address = scanned
+                pin = ""
+                client.connect(rawAddress: scanned, pin: "")
+            }
+        }
+    }
+
+    var gateView: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform").bold().foregroundColor(.black)
+                            .frame(width: 36, height: 36)
+                            .background(SWTheme.coral, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        Text("SyncWave").font(.title2.bold())
+                        Spacer()
+                        Label("未连接", systemImage: "circle.fill")
+                            .font(.caption)
+                            .foregroundColor(SWTheme.dim)
+                    }
+                    .padding(.vertical, 6)
+
+                    if case .lost(let msg) = client.phase {
+                        lostCard(msg)
+                    } else {
+                        joinCard
+                    }
+
+                    ReleaseNotice()
+                }
+                .frame(maxWidth: 540)
+                .padding(18)
+                .frame(maxWidth: .infinity)
+            }
+            .background(SWTheme.bg.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("完成") { field = nil }
                 }
             }
-        }.tint(coral)
+        }
     }
 
-    private var receiver: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    func lostCard(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("房间连接中断", systemImage: "wifi.exclamationmark")
+                .font(.title3.bold())
+            Text(message)
+                .font(.subheadline)
+                .foregroundColor(SWTheme.dim)
+            Button {
+                client.retryCurrentConnection()
+            } label: {
+                Text("重新连接")
+                    .font(.headline)
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(SWTheme.coral, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            Button {
+                client.disconnect(forget: true)
+            } label: {
+                Text("使用房间码或扫码重新加入")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(SWTheme.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+        .swCard(accent: SWTheme.coral)
+    }
+}
+
+private extension ContentView {
+    var joinCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label(client.connected ? "房间音频" : "加入房间", systemImage: "hifispeaker.2.fill")
+                Label("加入房间", systemImage: "hifispeaker.2.fill")
                     .font(.title2.bold())
                 Spacer()
-                Text("UDP").font(.caption.bold()).foregroundColor(coral)
-                    .padding(.horizontal, 10).padding(.vertical, 5).background(coral.opacity(0.12), in: Capsule())
+                Text("局域网同步")
+                    .font(.caption.bold())
+                    .foregroundColor(SWTheme.coral)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(SWTheme.coral.opacity(0.12), in: Capsule())
             }
-            if client.connected {
-                Image(systemName: "waveform.circle.fill")
-                    .font(.system(size: 76)).foregroundColor(coral)
-                    .padding(12).background(coral.opacity(0.08), in: Circle())
-                    .frame(maxWidth: .infinity).accessibilityHidden(true)
-                Text(client.statusText).font(.headline).frame(maxWidth: .infinity)
-                    .multilineTextAlignment(.center)
-                HStack {
-                    metric("网络往返", client.rttMs)
-                    metric("同步偏差", client.driftMs)
-                    metric("目标延迟", client.roomDelayMs)
+
+            Text("连接同一个 Wi-Fi，在建房设备点「邀请设备」，扫码或输入地址与房间码加入。支持队列播放、点歌传歌、锁屏播控及 UDP 实时转播。")
+                .font(.subheadline)
+                .foregroundColor(SWTheme.dim)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                field = nil
+                activeSheet = .scanner
+            } label: {
+                Label("扫码加入房间", systemImage: "qrcode.viewfinder")
+                    .font(.headline)
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(SWTheme.coral, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            }
+
+            if let saved = client.savedRoom {
+                Button {
+                    field = nil
+                    client.reconnectSaved()
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.clockwise.circle.fill")
+                            .foregroundColor(SWTheme.mint)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("重连上次房间").font(.subheadline.weight(.semibold))
+                            Text(saved.displayAddress).font(.caption).foregroundColor(SWTheme.dim)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundColor(SWTheme.dim)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                Button("断开连接") { client.disconnect() }
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
-            } else {
-                Text("连接同一个 Wi-Fi，在建房手机点「邀请设备」。粘贴完整邀请链接，或输入地址和房间码。")
-                    .font(.subheadline).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider().overlay(SWTheme.line)
+
+            HStack(spacing: 8) {
                 TextField("邀请链接或 IP 地址与端口", text: $address)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .keyboardType(.URL).focused($field, equals: .address)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .focused($field, equals: .address)
                     .onSubmit { if invited { join() } else { field = .pin } }
-                    .receiverField().privacySensitive()
-                if !invited {
-                    TextField("六位房间码", text: $pin).textContentType(.oneTimeCode)
-                        .keyboardType(.numberPad).monospacedDigit().focused($field, equals: .pin)
-                        .onChange(of: pin) { value in
-                            pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                        }.receiverField().privacySensitive()
+                    .privacySensitive()
+                Button {
+                    if let pasted = UIPasteboard.general.string {
+                        address = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                } label: {
+                    Text("粘贴").font(.caption.weight(.semibold)).foregroundColor(SWTheme.coral)
                 }
-                if client.statusText != "未连接" {
-                    Text(client.statusText).font(.footnote).foregroundColor(coral)
-                }
-                Button(action: join) {
-                    Label("加入并接收声音", systemImage: "headphones")
-                        .font(.headline).foregroundColor(.black).frame(maxWidth: .infinity, minHeight: 52)
-                        .background(coral, in: RoundedRectangle(cornerRadius: 15))
-                }.disabled(!canJoin).opacity(canJoin ? 1 : 0.55)
-                Text("本页用于实时转播。点歌或播放本地文件，请用相机扫描房间二维码，在 Safari 打开。")
-                    .font(.footnote).foregroundColor(.secondary)
             }
-        }.receiverCard(accent: coral)
+            .swField()
+
+            if !invited {
+                TextField("六位房间码", text: $pin)
+                    .textContentType(.oneTimeCode)
+                    .keyboardType(.numberPad)
+                    .monospacedDigit()
+                    .focused($field, equals: .pin)
+                    .onChange(of: pin) { value in
+                        pin = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                    }
+                    .swField()
+                    .privacySensitive()
+            }
+
+            if client.phase == .connecting {
+                HStack(spacing: 8) {
+                    ProgressView().tint(SWTheme.coral)
+                    Text(client.statusText).font(.footnote).foregroundColor(SWTheme.coral)
+                }
+            } else if client.statusText != "未连接" {
+                Text(client.statusText).font(.footnote).foregroundColor(SWTheme.coral)
+            }
+
+            Button(action: join) {
+                Label("加入并开启声音", systemImage: "headphones")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(SWTheme.soft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .disabled(!canJoin || client.phase == .connecting)
+            .opacity(canJoin ? 1 : 0.45)
+        }
+        .swCard(accent: SWTheme.coral)
     }
 
-    private func join() {
+    func join() {
         guard canJoin else { return }
         field = nil
         client.connect(rawAddress: raw, pin: pin)
     }
+}
 
-    private func metric(_ label: String, _ value: Double) -> some View {
-        VStack(spacing: 6) {
-            Text(label).font(.caption).foregroundColor(.secondary)
-            Text(String(format: "%.1f ms", value)).monospacedDigit().font(.subheadline.bold())
-                .lineLimit(1).minimumScaleFactor(0.65)
-        }.frame(maxWidth: .infinity).padding(.vertical, 10)
+private struct PlayerBottomKey: PreferenceKey {
+    static var defaultValue: CGFloat = 400
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
+}
 
-    private var mixer: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("本机音量", systemImage: "speaker.wave.2.fill").font(.headline)
-                Spacer()
-                Text("\(Int(client.localTrim))%").monospacedDigit().foregroundColor(coral)
-            }
-            Slider(value: $client.localTrim, in: 0...100, step: 1).accessibilityLabel("本机音量比例")
-            Divider()
-            HStack {
-                Text("出声时间微调").font(.headline)
-                Spacer()
-                Text(String(format: "%+.0f ms", client.acousticOffsetMs)).monospacedDigit().foregroundColor(coral)
-            }
-            HStack {
-                Button { client.acousticOffsetMs = max(-250, client.acousticOffsetMs - 1) } label: {
-                    Image(systemName: "minus").frame(width: 44, height: 44)
-                }.accessibilityLabel("提前一毫秒")
-                Slider(value: $client.acousticOffsetMs, in: -250...250, step: 1).accessibilityLabel("出声时间微调")
-                Button { client.acousticOffsetMs = min(250, client.acousticOffsetMs + 1) } label: {
-                    Image(systemName: "plus").frame(width: 44, height: 44)
-                }.accessibilityLabel("推迟一毫秒")
-            }
-            HStack {
-                Text("本机先响就调正值，后响就调负值。").foregroundColor(.secondary)
-                Spacer()
-                Button("归零") { client.acousticOffsetMs = 0 }.frame(minHeight: 44)
-            }.font(.footnote)
-        }.receiverCard()
-    }
+private extension ContentView {
+    var roomView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 16) {
+                    roomTopBar {
+                        withAnimation { proxy.scrollTo("devices", anchor: .top) }
+                    }
+                    .id("top")
 
-    private var diagnostics: some View {
-        VStack(spacing: 16) {
-            Toggle("弱网省流模式", isOn: $client.lowBandwidth)
-            if client.connected {
-                Divider()
-                DisclosureGroup("更多同步数据", isExpanded: $showDetails) {
-                    VStack(spacing: 10) {
-                        LabeledContent("硬件延迟", value: String(format: "%.1f ms", client.hwLatencyMs))
-                        LabeledContent("时钟频偏", value: String(format: "%.1f ppm", client.skewPpm))
-                    }.font(.subheadline).monospacedDigit().padding(.top, 12)
+                    PlayerCardView(
+                        client: client,
+                        onOpenSource: { activeSheet = .source },
+                        onScrollQueue: { withAnimation { proxy.scrollTo("queue", anchor: .top) } }
+                    )
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(key: PlayerBottomKey.self, value: geo.frame(in: .named("roomScroll")).maxY)
+                        }
+                    )
+
+                    DevicesCardView(
+                        client: client,
+                        onAdjust: { activeSheet = .adjust },
+                        onInvite: { activeSheet = .invite }
+                    )
+                    .id("devices")
+
+                    QueueCardView(
+                        client: client,
+                        onShare: { activeSheet = .share },
+                        onPickFiles: { showFilePicker = true },
+                        onOpenSource: { activeSheet = .source },
+                        onAdjust: { activeSheet = .adjust },
+                        onScrollTop: { withAnimation { proxy.scrollTo("top", anchor: .top) } }
+                    )
+                    .id("queue")
+
+                    HStack {
+                        Text("同一 Wi-Fi · 原生后台同步")
+                            .font(.caption)
+                            .foregroundColor(SWTheme.dim)
+                        Spacer()
+                        Button {
+                            activeSheet = .help
+                        } label: {
+                            Label("使用帮助", systemImage: "info.circle")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(SWTheme.dim)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 6)
+                }
+                .frame(maxWidth: 620)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity)
+            }
+            .coordinateSpace(name: "roomScroll")
+            .onPreferenceChange(PlayerBottomKey.self) { maxY in
+                let shouldShow = maxY < 100
+                if shouldShow != showMiniBar {
+                    withAnimation(.easeInOut(duration: 0.2)) { showMiniBar = shouldShow }
                 }
             }
-        }.receiverCard()
-    }
-}
-
-private struct ReleaseNotice: View {
-    private struct Release: Decodable {
-        struct Asset: Decodable { let name: String }
-        let tag_name: String
-        let assets: [Asset]
-    }
-    @AppStorage("checkReleases") private var automatic = true
-    @State private var checking = false
-    @State private var message = ""
-    @State private var available = false
-    private let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("自动检查更新", isOn: $automatic)
-            HStack {
-                Text("SyncWave " + current).foregroundColor(.secondary)
-                Spacer()
-                Button(checking ? "正在检查…" : "检查更新") { Task { await check() } }
-                    .disabled(checking)
+            .safeAreaInset(edge: .bottom) {
+                if showMiniBar {
+                    miniPlayerBar {
+                        withAnimation { proxy.scrollTo("top", anchor: .top) }
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
-            if !message.isEmpty { Text(message).font(.footnote) }
-            if available {
-                Link("查看新版与安装说明", destination: URL(string: "https://github.com/2793799984/SyncWave/releases/latest")!)
-            }
-        }.receiverCard().task(id: automatic) {
-            if automatic { await check() }
         }
     }
 
-    @MainActor private func check() async {
-        guard !checking else { return }
-        checking = true
-        defer { checking = false }
-        do {
-            let url = URL(string: "https://api.github.com/repos/2793799984/SyncWave/releases/latest")!
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-            if http.statusCode == 404 { available = false; message = "暂无公开发布版"; return }
-            guard http.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let release = try JSONDecoder().decode(Release.self, from: data)
-            guard release.tag_name.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
-                  release.assets.contains(where: { $0.name.lowercased().hasSuffix(".ipa") }) else {
-                available = false
-                message = "本次发布未提供 iOS 安装包"
-                return
+    func roomTopBar(onDevicesTap: @escaping () -> Void) -> some View {
+        let count = client.roomState?.devices.count ?? 0
+        return HStack(spacing: 10) {
+            Image(systemName: "waveform").bold().foregroundColor(.black)
+                .frame(width: 34, height: 34)
+                .background(SWTheme.coral, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Text("SyncWave").font(.title3.bold())
+            Spacer()
+            Button(action: onDevicesTap) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(client.connected ? SWTheme.mint : SWTheme.coral)
+                        .frame(width: 7, height: 7)
+                    Text(client.connected ? "\(count) 台在线" : "重连中")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.white.opacity(0.88))
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(.white.opacity(0.06), in: Capsule())
             }
-            available = String(release.tag_name.dropFirst()).compare(current, options: .numeric) == .orderedDescending
-            message = available ? "发现新版 " + release.tag_name + "，请使用签名后的安装包更新。" : "已是最新版本"
-        } catch {
-            if !Task.isCancelled { message = "检查失败，请稍后重试" }
+            Button {
+                activeSheet = .invite
+            } label: {
+                Label("邀请", systemImage: "qrcode")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(red: 0.1, green: 0.11, blue: 0.13))
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(Color(red: 0.96, green: 0.96, blue: 0.95), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
         }
+        .padding(.vertical, 4)
     }
-}
 
-private extension View {
-    func receiverField() -> some View {
-        padding(.horizontal, 14).frame(minHeight: 50)
-            .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 14))
-    }
-    func receiverCard(accent: Color = .clear) -> some View {
-        padding(20).frame(maxWidth: .infinity)
-            .background(LinearGradient(colors: [accent.opacity(0.15), .clear], startPoint: .topLeading, endPoint: .bottom))
-            .background(Color(red: 0.11, green: 0.12, blue: 0.15))
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(.white.opacity(0.07)))
+    func miniPlayerBar(onTop: @escaping () -> Void) -> some View {
+        let state = client.roomState
+        let isLive = state?.live == true
+        let isPlaying = state?.mode == "playing"
+        let artId = isLive ? "live" : (state?.track.id ?? "demo")
+        let title = isLive ? "Android 实时转播" : (state?.track.displayName ?? "潮汐序曲")
+
+        return HStack(spacing: 10) {
+            Button(action: onTop) {
+                HStack(spacing: 10) {
+                    Image(uiImage: CoverArtRenderer.image(for: artId, size: 120))
+                        .resizable()
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(client.playerStatusLabel).font(.caption2).foregroundColor(SWTheme.dim).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .foregroundColor(.white)
+            }
+
+            if !isLive || state?.canControl == true {
+                Button { client.togglePlay() } label: {
+                    Image(systemName: isLive ? "headphones" : (isPlaying ? "pause.fill" : "play.fill"))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.black)
+                        .frame(width: 36, height: 36)
+                        .background(SWTheme.coral, in: Circle())
+                }
+            }
+
+            Button { activeSheet = .share } label: {
+                Image(systemName: "link")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(SWTheme.soft, in: Circle())
+            }
+
+            Button { activeSheet = .adjust } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(SWTheme.soft, in: Circle())
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(red: 0.13, green: 0.14, blue: 0.18).opacity(0.96), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.10)))
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
     }
 }
