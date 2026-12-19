@@ -103,6 +103,7 @@ final class SyncClient: ObservableObject {
 
     var wsTask: URLSessionWebSocketTask?
     var udpConn: NWConnection?
+    var udpTimersStarted = false
     var timers: [Timer] = []
     var uiTimer: Timer?
     var reconnectTimer: Timer?
@@ -127,6 +128,7 @@ final class SyncClient: ObservableObject {
     var loadedTrackDurationMs = 0.0
     var reportedReadyId = ""
     var trackLoadTask: Task<Void, Never>?
+    var pairTask: Task<Void, Never>?
     var lastVolumeSendMs = 0.0
 
     init() {
@@ -149,8 +151,14 @@ extension SyncClient {
         retries = 0
 
         let parsed = Self.parseAddress(rawAddress)
-        guard !parsed.host.isEmpty else {
-            statusText = "请输入房主局域网地址或扫码加入"
+        guard !parsed.host.isEmpty, (1...65535).contains(parsed.port) else {
+            statusText = "请输入有效的房主局域网地址或扫码加入"
+            phase = .idle
+            return
+        }
+        let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (parsed.key ?? "").isEmpty && cleanPin.count != 6 {
+            statusText = "请输入六位房间码"
             phase = .idle
             return
         }
@@ -171,12 +179,6 @@ extension SyncClient {
         if let extractedKey = parsed.key, !extractedKey.isEmpty {
             startSession(key: extractedKey)
         } else {
-            let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard cleanPin.count == 6 else {
-                statusText = "请输入六位房间码"
-                phase = .idle
-                return
-            }
             pair(pin: cleanPin)
         }
     }
@@ -190,6 +192,8 @@ extension SyncClient {
         guard !host.isEmpty, !key.isEmpty else { return }
         userDisconnected = false
         retries = 0
+        trackProblem = ""
+        reportedReadyId = ""
         do {
             try audio.start()
             audioUnlocked = audio.isRunning
@@ -250,7 +254,7 @@ extension SyncClient {
         }
         if let slash = addr.firstIndex(of: "/") { addr = String(addr[..<slash]) }
         var parsedPort = 8765
-        if let colon = addr.lastIndex(of: ":"), let p = Int(addr[addr.index(after: colon)...]) {
+        if let colon = addr.lastIndex(of: ":"), let p = Int(addr[addr.index(after: colon)...]), (1...65535).contains(p) {
             parsedPort = p
             addr = String(addr[..<colon])
         }
@@ -279,9 +283,14 @@ extension SyncClient {
         uiTimer?.invalidate(); uiTimer = nil
         reconnectTimer?.invalidate(); reconnectTimer = nil
         trackLoadTask?.cancel(); trackLoadTask = nil
+        pairTask?.cancel(); pairTask = nil
+        loadingTrackId = ""
         wsPingTimes.removeAll()
-        sendUnsub()
-        udpConn?.cancel(); udpConn = nil
+        udpTimersStarted = false
+        if let conn = udpConn {
+            udpConn = nil
+            sendUnsubAndCancel(conn)
+        }
         udpStats.reset()
         wsTask?.cancel(with: .normalClosure, reason: nil); wsTask = nil
         connected = false
@@ -296,13 +305,17 @@ extension SyncClient {
     }
 
     func pair(pin: String) {
-        Task {
+        pairTask?.cancel()
+        pairTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 let pairedKey = try await RoomAPI.pair(host: host, port: httpPort, pin: pin)
-                guard !userDisconnected else { return }
+                guard !Task.isCancelled, !userDisconnected else { return }
                 startSession(key: pairedKey)
             } catch {
-                guard !userDisconnected else { return }
+                guard !Task.isCancelled, !userDisconnected else { return }
+                audio.stop()
+                audioUnlocked = false
                 statusText = error.localizedDescription
                 phase = .idle
             }
@@ -352,14 +365,17 @@ extension SyncClient {
         retries += 1
         if !everConnected && retries >= 2 {
             let msg = "无法连接房间：\(error.localizedDescription)"
+            audio.stop(); audioUnlocked = false
             statusText = msg
             phase = .lost(msg)
             return
         }
         if retries >= 4 {
             let msg = "房间连接中断，请检查 Wi-Fi 或重新扫码加入。"
+            audio.stop(); audioUnlocked = false
             statusText = msg
             phase = .lost(msg)
+            return
         } else {
             phase = .reconnecting
             statusText = "连接中断，正在重连…"
@@ -402,10 +418,12 @@ extension SyncClient {
             )
             welcome = w
             saveCurrentRoom()
+            trackProblem = ""
+            loadingTrackId = ""
             reportedReadyId = ""
             sendHello()
             startWsTimers()
-            if w.udpPort > 0 { startUdp(port: UInt16(w.udpPort)) }
+            if let p = UInt16(exactly: w.udpPort), p > 0 { startUdp(port: p) }
             startUiTimer()
             statusText = "已连接 · 正在对时"
 
@@ -441,7 +459,7 @@ extension SyncClient {
             showToast("正在声学校准 · 请保持设备静止")
 
         case "calibrated":
-            if (obj["id"] as? String) == activeProbeId {
+            if let id = obj["id"] as? String, id == activeProbeId {
                 let delay = (obj["delay"] as? NSNumber)?.doubleValue ?? 0
                 acousticOffsetMs = delay
                 activeProbeId = nil
@@ -522,19 +540,26 @@ extension SyncClient {
 
     func startUdp(port: UInt16) {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+        udpConn?.cancel()
+        udpTimersStarted = false
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
         let conn = NWConnection(to: endpoint, using: .udp)
         udpConn = conn
         conn.stateUpdateHandler = { [weak self] state in
             if case .ready = state {
-                self?.receiveUdp(conn)
-                Task { @MainActor [weak self] in self?.startUdpTimers() }
+                Task { @MainActor [weak self] in
+                    guard let self, self.udpConn === conn, !self.udpTimersStarted else { return }
+                    self.receiveUdp(conn)
+                    self.startUdpTimers()
+                }
             }
         }
         conn.start(queue: udpQueue)
     }
 
     func startUdpTimers() {
+        guard !udpTimersStarted else { return }
+        udpTimersStarted = true
         for i in 0..<10 {
             let t = Timer.scheduledTimer(withTimeInterval: Double(i) * 0.035, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.sendUdpPing() }
@@ -597,12 +622,11 @@ extension SyncClient {
         ])
     }
 
-    func sendUnsub() {
-        guard let udpConn else { return }
+    func sendUnsubAndCancel(_ conn: NWConnection) {
         var d = Data(capacity: 12)
         d.append(contentsOf: [0x53, 0x57, 2, 6])
         appendLE(&d, keyHash)
-        udpConn.send(content: d, completion: .idempotent)
+        conn.send(content: d, completion: .contentProcessed { _ in conn.cancel() })
     }
 
     nonisolated func receiveUdp(_ conn: NWConnection) {
@@ -611,7 +635,8 @@ extension SyncClient {
             if let data, data.count >= 12, data[0] == 0x53, data[1] == 0x57, data[2] == 2 {
                 self?.handleUdp(data, t3: t3)
             }
-            if err == nil { self?.receiveUdp(conn) }
+            if case .posix(.ECANCELED) = err { return }
+            if conn.state != .cancelled { self?.receiveUdp(conn) }
         }
     }
 
@@ -628,14 +653,18 @@ extension SyncClient {
                 Task { @MainActor [weak self] in self?.onClockLocked() }
             }
         } else if type == 4 && data.count > 28 && clock.locked {
-            udpStats.markAudio(t3)
             let capMs = readLE(Double.self, data, 12)
             let delayMs = Double(readLE(Float.self, data, 20))
             let codec = data[24]
             let frames = Int(readLE(UInt16.self, data, 26))
+            guard capMs.isFinite, delayMs.isFinite, frames > 0, frames <= 4800 else { return }
             if codec == 0 {
+                guard data.count >= 28 + frames * 4 else { return }
+                udpStats.markAudio(t3)
                 audio.pushPcm16(captureMs: capMs, targetDelayMs: delayMs, data: data, offset: 28, frames: frames)
             } else if codec == 1 {
+                guard data.count >= 28 + 8 + frames else { return }
+                udpStats.markAudio(t3)
                 let (l, r) = ImaAdpcm.decodeStereo(data: data, offset: 28, frames: frames)
                 audio.pushFloats(captureMs: capMs, targetDelayMs: delayMs, left: l, right: r)
             }

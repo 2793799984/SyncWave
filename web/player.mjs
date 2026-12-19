@@ -1,4 +1,4 @@
-import {clamp, median, outputDelay, plan, correction, planPacket} from './timing.mjs';
+import {clamp, median, OutputClock, plan, correction, planPacket} from './timing.mjs';
 import {synth} from './synth.mjs';
 import {pcmWave} from './wav.mjs';
 
@@ -7,12 +7,15 @@ export class Player {
     Object.assign(this, {clock, send, media, changed, toast});
     this.ctx = null;
     this.latency = 18;
-    this.observations = [];
-    this.delay = +localStorage.getItem('sw.delay') || 0;
-    this.trim = +(localStorage.getItem('sw.trim') ?? 100);
-    this.jitter = +(localStorage.getItem('sw.jitter') ?? 55);
+    this.output = new OutputClock();
+    const storage = typeof localStorage !== 'undefined' ? localStorage : null;
+    this.autoSync = storage?.getItem('sw.autoSync') !== 'false';
+    this.delay = +storage?.getItem('sw.delay') || 0;
+    this.trim = +(storage?.getItem('sw.trim') ?? 100);
+    this.jitter = +(storage?.getItem('sw.jitter') ?? 55);
     this.measured = 0;
     this.drift = [];
+    this.retiring = new Set();
     this.activePackets = new Set();
     this.online = false;
     this.frameEnd = 0;
@@ -22,8 +25,7 @@ export class Player {
     this.problem = '';
     this.applied = -1;
     this.owner = false;
-    setInterval(() => this.measure(), 250);
-    setInterval(() => this.check(), 480);
+    this.checkTimer = setInterval(() => this.check(), 150);
   }
 
   get running() { return this.ctx?.state === 'running'; }
@@ -40,9 +42,14 @@ export class Player {
         this.gain = this.ctx.createGain();
         this.gain.gain.value = 0;
         this.gain.connect(this.ctx.destination);
+        this.ctx.addEventListener('sinkchange', () => {
+          this.output.reset();
+          this.drift.length = 0;
+          if (this.running && this.online) { this.measure(); this.status(); }
+        });
         this.ctx.onstatechange = () => {
           if (this.running && this.allowed) this.recover();
-          else { this.stop(); this.status(); this.changed(); }
+          else { this.stop(); this.resetLive(); this.status(); this.changed(); }
         };
       }
       // Initiate audio synchronously inside the tap handler, before the first await on iOS.
@@ -51,6 +58,7 @@ export class Player {
       empty.connect(this.ctx.destination);
       empty.start();
       const resume = this.ctx.resume();
+      resume.catch(() => {});
       await Promise.race([resume, new Promise(resolve => setTimeout(resolve, 900))]);
       if (!this.running) throw new Error('请再点一次开启声音，并检查是否有其他 App 占用音频');
       this.allowed = true;
@@ -65,7 +73,7 @@ export class Player {
 
   recover() {
     if (!this.unlocked) return;
-    this.observations.length = 0;
+    this.output.reset();
     this.measure();
     this.status();
     this.volume(true);
@@ -86,8 +94,20 @@ export class Player {
   disconnect() {
     this.online = false;
     this.stop();
+    for (const old of this.retiring) {
+      try { old.node.stop(); } catch {}
+      try { old.node.disconnect(); } catch {}
+      try { old.fade.disconnect(); } catch {}
+    }
+    this.retiring.clear();
     this.cancelLoad();
     this.resetLive();
+  }
+
+  dispose() {
+    clearInterval(this.checkTimer);
+    this.checkTimer = null;
+    this.disconnect();
   }
 
   receive(state) {
@@ -107,7 +127,15 @@ export class Player {
 
   setLocal(name, value) {
     this[name] = value;
-    localStorage.setItem('sw.' + name, value);
+    if (typeof localStorage !== 'undefined') localStorage.setItem('sw.' + name, value);
+    if (name === 'autoSync') {
+      this.drift.length = 0;
+      // Stop any active rate correction without restarting or losing the
+      // playhead. The manual speaker offset remains independent of this mode.
+      if (!value && this.voice && !this.voice.ended && this.voice.speed !== 1)
+        this.setRate(this.voice, this.ctx.currentTime, 1);
+      if (value) this.check();
+    }
     if (name === 'trim') this.volume(true);
     if (name === 'delay') { this.applied = -1; this.apply(); }
     if (name === 'jitter') this.resetLive();
@@ -145,7 +173,9 @@ export class Player {
     if (this.bufferId === id && this.buffer) {
       if (!this.hasReported && this.clock.locked) {
         this.hasReported = true;
-        this.send({type:'ready', id, ms:this.buffer.duration * 1000});
+        this.measure();
+        this.send({type:'ready', id, ms:this.buffer.duration * 1000,
+          latency:this.latency, delay:this.delay, rtt:this.clock.rtt});
       }
       this.apply();
       return;
@@ -182,13 +212,24 @@ export class Player {
   }
 
   stop(when = this.ctx?.currentTime ?? 0) {
+    const t = Math.max(when, this.ctx?.currentTime ?? 0);
+    for (const old of this.retiring) {
+      if (old.stopAt > t + 0.014) {
+        old.stopAt = t + 0.014;
+        const g = old.fade.gain;
+        g.cancelScheduledValues(t);
+        g.setTargetAtTime(0, t, 0.0025);
+        try { old.node.stop(t + 0.014); } catch {}
+      }
+    }
     const old = this.voice;
     this.voice = null;
     this.drift.length = 0;
     this.measured = 0;
     this.applied = -1;
-    if (!old) return;
-    const t = Math.max(when, this.ctx.currentTime);
+    if (!old || old.ended) return;
+    old.stopAt = t + 0.014;
+    this.retiring.add(old);
     const g = old.fade.gain;
     g.cancelScheduledValues(t);
     g.setTargetAtTime(0, t, 0.0025);
@@ -199,8 +240,7 @@ export class Player {
     const s = this.state;
     if (!this.online || !this.unlocked || !this.clock.locked || !s || s.live ||
         this.bufferId !== s.track.id || this.applied === s.rev) return;
-    const t = this.ctx.currentTime;
-    const now = this.clock.now();
+    const {t, now} = this.measure();
     if (s.mode !== 'playing') {
       const wait = s.mode === 'paused' ? clamp(s.at + this.delay - now - this.latency, 0, 1200) : 0;
       this.stop(t + wait / 1000);
@@ -218,37 +258,49 @@ export class Player {
     fade.connect(this.gain);
     fade.gain.setValueAtTime(0, when);
     fade.gain.linearRampToValueAtTime(1, when + 0.005);
-    node.onended = () => { node.disconnect(); fade.disconnect(); };
+    const voice = {node, fade, when, anchor:when, offset, speed:1, stopAt:Infinity, ended:false};
+    node.onended = () => {
+      voice.ended = true;
+      if (this.voice === voice) this.voice = null;
+      this.retiring.delete(voice);
+      node.disconnect();
+      fade.disconnect();
+    };
     node.start(when, offset);
-    this.voice = {node, fade, when, anchor:when, offset, speed:1};
+    this.voice = voice;
   }
 
   measure() {
-    if (!this.running) return;
-    this.observations.push(outputDelay(this.ctx, performance.now()));
-    if (this.observations.length > 11) this.observations.shift();
-    this.latency = median(this.observations);
+    const t = this.ctx.currentTime, perf = performance.now();
+    this.latency = this.output.sample(this.ctx, perf, t);
+    return {t, now:this.clock.now(perf)};
   }
 
   check() {
+    if (!this.running) return;
+    const {t, now} = this.measure();
     const v = this.voice, s = this.state;
-    if (!v || !this.unlocked || !this.online || !this.clock.locked || s.mode !== 'playing' || s.live) return;
-    const t = this.ctx.currentTime;
-    if (t - v.when < 0.2) return;
+    if (!v || v.ended || !this.unlocked || !this.online || !this.clock.locked || s.mode !== 'playing' || s.live) return;
+    if (t - v.when < 0.06) return;
     // Compare in render time, not current wall time: rendered samples are still queued for output.
     const rendered = v.offset + (t - v.anchor) * v.speed;
-    const expected = s.pos + this.clock.now() + this.latency - s.at - this.delay;
+    const expected = s.pos + now + this.latency - s.at - this.delay;
     this.drift.push(expected - rendered * 1000);
-    if (this.drift.length > 5) this.drift.shift();
+    if (this.drift.length > 3) this.drift.shift();
     this.measured = median(this.drift);
-    if (this.drift.length < 3) return;
-    if (Math.abs(this.measured) > 50) {
+    if (!this.autoSync || this.drift.length < 3) return;
+    // Require a sustained error before crossfading to a new position.
+    if (this.drift.every(ms => ms > 18) || this.drift.every(ms => ms < -18)) {
       this.applied = -1;
       this.apply();
       return;
     }
-    const next = correction(this.measured);
+    this.setRate(v, t, correction(this.measured));
+  }
+
+  setRate(v, t, next) {
     if (Math.abs(next - v.speed) < 0.00005) return;
+    const rendered = v.offset + (t - v.anchor) * v.speed;
     v.node.playbackRate.setValueAtTime(next, t);
     Object.assign(v, {anchor:t, offset:rendered, speed:next});
   }
@@ -269,7 +321,8 @@ export class Player {
     if (!this.unlocked || !this.clock.locked || !this.online || this.state?.live) return;
     const {ctx} = this;
     // Use fresh, untrimmed timing so the result is an absolute correction, not an increment.
-    const when = ctx.currentTime + (message.at - this.clock.now() - this.latency) / 1000;
+    const {t, now} = this.measure();
+    const when = t + (message.at - now - this.latency) / 1000;
     if (when < ctx.currentTime + 0.035 || when > ctx.currentTime + 2) return;
     const tone = ctx.createBuffer(1,2160,48000);
     const samples = tone.getChannelData(0);

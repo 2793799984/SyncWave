@@ -1,10 +1,7 @@
 # Runs from a separate working directory after the desktop process exits.
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path -LiteralPath $env:SW_APP_ROOT).ProviderPath
-$zip = (Resolve-Path -LiteralPath $env:SW_ARCHIVE).ProviderPath
-$work = Join-Path $root ('.syncwave-update-' + [guid]::NewGuid().ToString('N'))
-$backup = Join-Path $work 'previous'
-$next = Join-Path $work 'SyncWave'
+$statusPath = if ($env:SW_ARCHIVE) { $env:SW_ARCHIVE + '.status' } else { $null }
+$work = $null
 $old = @()
 $installed = @()
 function Get-CheckedChild($parent, $name) {
@@ -17,6 +14,15 @@ function Get-CheckedChild($parent, $name) {
     return $child
 }
 try {
+    if (-not $env:SW_APP_ROOT -or -not (Test-Path -LiteralPath $env:SW_APP_ROOT -PathType Container)) { throw 'Invalid application folder' }
+    $root = (Get-Item -LiteralPath $env:SW_APP_ROOT).FullName
+    if ($root.Length -gt 3) { $root = $root.TrimEnd('\', '/') }
+    if (-not $env:SW_ARCHIVE -or -not (Test-Path -LiteralPath $env:SW_ARCHIVE -PathType Leaf)) { throw 'Missing archive' }
+    $zip = (Get-Item -LiteralPath $env:SW_ARCHIVE).FullName
+    $statusPath = $zip + '.status'
+    $work = Join-Path $root ('.syncwave-update-' + [guid]::NewGuid().ToString('N'))
+    $backup = Join-Path $work 'previous'
+    $next = Join-Path $work 'SyncWave'
     if (-not (Test-Path -LiteralPath (Join-Path $root 'app\syncwave.jar') -PathType Leaf)) { throw 'Invalid application folder' }
     $app = Get-Process -Id ([int]$env:SW_PARENT_PID) -ErrorAction SilentlyContinue
     if ($app -and -not $app.WaitForExit(60000)) { throw 'Application still running' }
@@ -45,15 +51,25 @@ try {
         Move-Item -LiteralPath $src -Destination $target
         $installed += $name
     }
-    Set-Content -LiteralPath ($zip + '.status') -Value 'OK'
+    Set-Content -LiteralPath $statusPath -Value 'OK'
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 } catch {
     $reason = $_.Exception.Message
     foreach ($name in $installed) {
-        Move-Item -LiteralPath (Get-CheckedChild $root $name) -Destination (Get-CheckedChild $next $name)
+        try {
+            $dst = Get-CheckedChild $next $name
+            $src = Get-CheckedChild $root $name
+            if (Test-Path -LiteralPath $src) { Move-Item -LiteralPath $src -Destination $dst -Force }
+        } catch {}
     }
     foreach ($name in $old) {
-        Move-Item -LiteralPath (Get-CheckedChild $backup $name) -Destination (Get-CheckedChild $root $name)
+        try {
+            $src = Get-CheckedChild $backup $name
+            $dst = Get-CheckedChild $root $name
+            if (Test-Path -LiteralPath $src) { Move-Item -LiteralPath $src -Destination $dst -Force }
+        } catch {}
     }
-    Set-Content -LiteralPath ($zip + '.status') -Value $reason
+    if ($statusPath) { try { Set-Content -LiteralPath $statusPath -Value $reason } catch {} }
+    if ($work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     exit 1
 }

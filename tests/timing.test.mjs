@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Clock, median, plan, position, correction, outputDelay, planPacket} from '../web/timing.mjs';
+import {Clock, median, plan, position, correction, outputDelay, OutputClock, planPacket} from '../web/timing.mjs';
+import {Player} from '../web/player.mjs';
 import {pcmWave} from '../web/wav.mjs';
 import {wav} from './common.mjs';
 
@@ -48,6 +49,85 @@ test('output timestamp is bounded and stale WebKit timestamps are ignored',()=>{
   assert.equal(outputDelay({},1000),18);
 });
 
+test('output mapping tracks speaker time across render blocks, dropped stamps and route changes',()=>{
+  const audio=new OutputClock();
+  const ctx={baseLatency:.005,outputLatency:.020};
+  assert.equal(audio.sample(ctx,1000,1),25);
+  for (let i=1;i<=12;i++) {
+    const now=1000+i*150;
+    const t=(now+(i%2?7:-6))/1000;
+    const delay=i>=9?95:42;
+    ctx.getOutputTimestamp=()=>i===5 ? {} : {
+      performanceTime:now-15,contextTime:(now-15-delay-(i===4?83:0))/1000
+    };
+    const lag=audio.sample(ctx,now,t);
+    if (i===9||i===10) continue;
+    const {when}=plan({at:now+200,pos:0},now,t,lag,0);
+    assert(Math.abs(when*1000+delay-now-200)<.001);
+  }
+  ctx.getOutputTimestamp=()=>{ throw Error('device removed'); };
+  assert.equal(audio.sample(ctx,5000,4),25);
+  audio.reset();
+  assert.equal(audio.sample(ctx,5001,4),25);
+});
+
+test('player ignores a single clock spike and realigns a sustained audible offset',t=>{
+  const player=new Player({locked:true},()=>{},null,()=>{},()=>{});
+  t.after(()=>player.dispose());
+  let now=1000;
+  const ctx={state:'running',currentTime:1};
+  let starts=0;
+  ctx.createGain=()=>({connect(){},disconnect(){},gain:{
+    setValueAtTime(){},linearRampToValueAtTime(){},cancelScheduledValues(){},setTargetAtTime(){}}});
+  ctx.createBufferSource=()=>({connect(){},disconnect(){},start(){starts++;},stop(){},playbackRate:{setValueAtTime(){}}});
+  Object.assign(player,{ctx,online:true,allowed:true,bufferId:'demo',buffer:{duration:32},latency:35,delay:-12,
+    state:{rev:1,mode:'playing',track:{id:'demo'},pos:0,at:1200},
+    measure:()=>({t:ctx.currentTime,now})});
+  player.apply();
+  for (const skew of [0,0,0,72,0,0,0,34,34,34]) {
+    ctx.currentTime+=.15;
+    now=ctx.currentTime*1000+skew;
+    assert.equal(starts,1);
+    player.check();
+  }
+  assert.equal(starts,2);
+  const v=player.voice;
+  const audible=now+(v.when-ctx.currentTime)*1000+player.latency;
+  assert(Math.abs(v.offset*1000-(audible-player.state.at-player.delay))<.001);
+});
+
+test('automatic timing can be suspended and resumed independently of manual trim',t=>{
+  const player=new Player({locked:true},()=>{},null,()=>{},()=>{});
+  t.after(()=>player.dispose());
+  const rates=[];
+  const voice={when:0,anchor:0,offset:0,speed:1,node:{playbackRate:{setValueAtTime:r=>rates.push(r)}}};
+  const ctx={state:'running',currentTime:1};
+  Object.assign(player,{ctx,voice,allowed:true,online:true,delay:25,latency:30,
+    state:{mode:'playing',pos:0,at:0},measure:()=>({t:ctx.currentTime,now:ctx.currentTime*1000})});
+  const step=()=>{ctx.currentTime+=.15;player.check();};
+  assert.equal(player.autoSync,true);
+  step();step();step();
+  assert(voice.speed>1);
+  ctx.currentTime+=.1;
+  const position=voice.offset+(ctx.currentTime-voice.anchor)*voice.speed;
+  player.setLocal('autoSync',false);
+  assert.equal(rates.at(-1),1);
+  assert.equal(voice.offset,position);
+  player.latency=90;
+  step();step();step();step();
+  assert.equal(player.voice,voice);
+  assert.equal(voice.speed,1);
+  player.latency=25;
+  player.setLocal('autoSync',true);
+  step();step();
+  assert.equal(voice.speed,1);
+  player.latency=20;
+  step();step();step();
+  assert(voice.speed<1);
+  assert.equal(player.delay,25);
+  player.voice=null;
+});
+
 test('small drift is corrected gradually and rate is capped',()=>{
   assert.equal(correction(1.3),1);
   assert.equal(correction(100),1.005);
@@ -90,4 +170,43 @@ test('PCM WAV reader preserves sample rate, peaks and boundaries',()=>{
   const invalid=buffer.slice(0);
   new DataView(invalid).setUint16(32,0,true);
   assert.equal(pcmWave(ctx,invalid),null);
+});
+
+test('Player clamps retiring voices on rapid play and clears timers on dispose',t=>{
+  const prevStorage=globalThis.localStorage;
+  const store=new Map();
+  globalThis.localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,String(v))};
+  t.after(()=>{ if (prevStorage===undefined) delete globalThis.localStorage; else globalThis.localStorage=prevStorage; });
+  const nodes=[];
+  const gainParam=()=>({value:0,setValueAtTime(){},linearRampToValueAtTime(){},cancelScheduledValues(){},setTargetAtTime(){}});
+  const ctx={
+    currentTime:10,state:'running',
+    createGain:()=>({gain:gainParam(),connect(){},disconnect(){}}),
+    createBufferSource:()=>{
+      const n={buffer:null,starts:[],stops:[],disconnected:false,playbackRate:{setValueAtTime(){}},
+        connect(){},disconnect(){n.disconnected=true;},start(w,o){n.starts.push({w,o});},stop(w){n.stops.push(w);}};
+      nodes.push(n);
+      return n;
+    }
+  };
+  const clock={locked:true,rtt:2,now:()=>1000};
+  const player=new Player(clock,()=>{},async()=>{},()=>{},()=>{});
+  t.after(()=>player.dispose());
+  Object.assign(player,{ctx,gain:ctx.createGain(),allowed:true,online:true,bufferId:'demo',buffer:{duration:32}});
+  player.state={rev:1,mode:'playing',track:{id:'demo',ms:32000},pos:0,at:1000};
+  player.apply();
+  assert.equal(nodes.length,1);
+  player.stop(10.5);
+  assert.equal(player.retiring.size,1);
+  assert(Math.abs(nodes[0].stops.at(-1)-10.514)<1e-6);
+  player.state={rev:2,mode:'playing',track:{id:'demo',ms:32000},pos:1000,at:1000};
+  player.apply();
+  assert.equal(nodes.length,2);
+  const clampedStop=nodes[0].stops.at(-1);
+  assert(clampedStop<10.1 && Math.abs(clampedStop-(nodes[1].starts[0].w+0.014))<1e-6);
+  player.disconnect();
+  assert.equal(player.retiring.size,0);
+  assert(nodes[0].disconnected && nodes[1].disconnected);
+  player.dispose();
+  assert.equal(player.checkTimer,null);
 });

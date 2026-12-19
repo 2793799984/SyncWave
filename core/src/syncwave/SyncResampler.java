@@ -41,10 +41,14 @@ public final class SyncResampler {
     public synchronized double errorMs() { return lastErrorMs; }
     public synchronized double rate() { return lastRate; }
     public synchronized double playDelayMs() { return playDelayMs; }
+    synchronized long maxWrittenIdx() { return maxWrittenIdx; }
+    synchronized boolean hasOrigin() { return hasOrigin; }
 
     public synchronized void pushPcm16(double captureRoomMs, double targetDelayMs, byte[] pcm, int off, int frames) {
-        if (frames <= 0 || frames > 4800) return;
+        if (!Double.isFinite(captureRoomMs) || frames <= 0 || frames > 4800
+            || pcm == null || off < 0 || frames > (pcm.length - off) / 4) return;
         long startIdx = prepareWrite(captureRoomMs, targetDelayMs, frames);
+        if (startIdx < 0) return;
         for (int i = 0; i < frames; i++) {
             int p = off + i * 4;
             int idx = (int) ((startIdx + i) & MASK);
@@ -56,8 +60,10 @@ public final class SyncResampler {
     }
 
     public synchronized void pushShort(double captureRoomMs, double targetDelayMs, short[] stereo, int frames) {
-        if (frames <= 0 || frames > 4800) return;
+        if (!Double.isFinite(captureRoomMs) || frames <= 0 || frames > 4800
+            || stereo == null || frames > stereo.length / 2) return;
         long startIdx = prepareWrite(captureRoomMs, targetDelayMs, frames);
+        if (startIdx < 0) return;
         for (int i = 0; i < frames; i++) {
             int idx = (int) ((startIdx + i) & MASK);
             left[idx] = stereo[i * 2] / 32768f;
@@ -77,13 +83,20 @@ public final class SyncResampler {
             maxWrittenIdx = 0;
         }
         lastPushAt = nowNs;
-        long startIdx = Math.round((captureRoomMs - originRoomMs) * (RATE / 1000.0));
-        if (startIdx - maxWrittenIdx > RING / 2 || maxWrittenIdx - startIdx > RING / 2) {
+        double deltaSamples = (captureRoomMs - originRoomMs) * (RATE / 1000.0);
+        long startIdx;
+        if (Double.isFinite(deltaSamples) && deltaSamples < (double) maxWrittenIdx - RING / 2.0) {
+            return -1;
+        }
+        if (!Double.isFinite(deltaSamples) || Math.abs(deltaSamples) > 1e14
+            || Math.abs(deltaSamples - (double) maxWrittenIdx) > RING / 2.0) {
             reset();
             originRoomMs = captureRoomMs;
             hasOrigin = true;
             startIdx = 0;
             maxWrittenIdx = 0;
+        } else {
+            startIdx = Math.round(deltaSamples);
         }
         if (startIdx > maxWrittenIdx) {
             long gap = Math.min(startIdx - maxWrittenIdx, RING);
@@ -98,7 +111,8 @@ public final class SyncResampler {
 
     /** Renders stereo 16-bit PCM frames aligned so sample[0] exits the speaker at speakerRoomMs. */
     public synchronized boolean render(short[] outStereo, int frames, double speakerRoomMs, float gain) {
-        if (!hasOrigin || (System.nanoTime() - lastPushAt) > 350_000_000L) {
+        if (frames <= 0 || outStereo == null || frames > outStereo.length / 2) return false;
+        if (!Double.isFinite(speakerRoomMs) || !hasOrigin || (System.nanoTime() - lastPushAt) > 350_000_000L) {
             Arrays.fill(outStereo, 0, frames * 2, (short) 0);
             primed = false;
             fadeLevel = 0f;
@@ -106,7 +120,7 @@ public final class SyncResampler {
             return false;
         }
         double desiredIdx = (speakerRoomMs - originRoomMs - playDelayMs) * (RATE / 1000.0);
-        if (desiredIdx < 0 || desiredIdx > maxWrittenIdx - 2) {
+        if (!(desiredIdx >= 0 && desiredIdx <= maxWrittenIdx - 2)) {
             Arrays.fill(outStereo, 0, frames * 2, (short) 0);
             primed = false;
             fadeLevel = 0f;

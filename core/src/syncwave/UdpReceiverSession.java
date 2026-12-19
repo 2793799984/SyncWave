@@ -36,6 +36,7 @@ public final class UdpReceiverSession implements Closeable {
     private final SyncResampler resampler = new SyncResampler();
     private final ScheduledExecutorService sched = Executors.newSingleThreadScheduledExecutor(threads("sw-rx-t"));
     private final AtomicInteger pingSeq = new AtomicInteger();
+    private final Object wsLock = new Object();
 
     private volatile String key;
     private volatile long keyHash;
@@ -43,6 +44,8 @@ public final class UdpReceiverSession implements Closeable {
     private volatile DatagramSocket udpSocket;
     private volatile InetSocketAddress udpTarget;
     private volatile WebSocket ws;
+    private ScheduledFuture<?> reconnectFuture;
+    private boolean udpTimersStarted;
     private volatile boolean closed, connected, muted;
     private volatile int roomLevel = 65;
     private volatile float localTrim = 1.0f;
@@ -69,27 +72,36 @@ public final class UdpReceiverSession implements Closeable {
     public void setCodecPref(int pref) { codecPref = pref == UdpSync.CODEC_ADPCM ? UdpSync.CODEC_ADPCM : UdpSync.CODEC_PCM16; }
 
     public void startWithKey(String roomKey) {
+        if (closed) return;
         this.key = roomKey;
         this.keyHash = UdpSync.hashKey(roomKey);
         connectWs();
     }
 
     public void startWithPin(String pin) {
-        sched.execute(() -> {
-            try {
-                Request req = new Request.Builder()
-                    .url("http://" + host + ":" + httpPort + "/pair")
-                    .post(RequestBody.create(pin.trim(), MediaType.get("application/json")))
-                    .build();
-                try (Response res = http.newCall(req).execute()) {
-                    String body = res.body() != null ? res.body().string() : "";
-                    if (!res.isSuccessful()) { listener.onError(body.isEmpty() ? "配对失败" : body); return; }
-                    startWithKey(new JSONObject(body).getString("key"));
+        if (closed) return;
+        try {
+            sched.execute(() -> {
+                if (closed) return;
+                try {
+                    Request req = new Request.Builder()
+                        .url("http://" + host + ":" + httpPort + "/pair")
+                        .post(RequestBody.create(pin.trim(), MediaType.get("application/json")))
+                        .build();
+                    OkHttpClient pairHttp = http.newBuilder()
+                        .readTimeout(8, TimeUnit.SECONDS)
+                        .callTimeout(10, TimeUnit.SECONDS).build();
+                    try (Response res = pairHttp.newCall(req).execute()) {
+                        if (closed) return;
+                        String body = res.body() != null ? res.body().string() : "";
+                        if (!res.isSuccessful()) { listener.onError(body.isEmpty() ? "配对失败" : body); return; }
+                        startWithKey(new JSONObject(body).getString("key"));
+                    }
+                } catch (Exception e) {
+                    if (!closed) listener.onError("无法连接房间：" + e.getMessage());
                 }
-            } catch (Exception e) {
-                listener.onError("无法连接房间：" + e.getMessage());
-            }
-        });
+            });
+        } catch (RejectedExecutionException ignored) {}
     }
 
     private void connectWs() {
@@ -100,21 +112,51 @@ public final class UdpReceiverSession implements Closeable {
             .header("Origin", base)
             .header("Sec-WebSocket-Protocol", "sw1, key." + key)
             .build();
-        ws = http.newWebSocket(req, new WebSocketListener() {
-            @Override public void onMessage(WebSocket webSocket, String text) {
-                try { handleWs(new JSONObject(text)); } catch (Exception ignored) {}
+        WebSocket old;
+        synchronized (wsLock) {
+            if (closed) return;
+            if (reconnectFuture != null) {
+                reconnectFuture.cancel(false);
+                reconnectFuture = null;
             }
-            @Override public void onFailure(WebSocket webSocket, Throwable t, Response response) {
-                connected = false;
-                if (!closed) {
-                    listener.onState("连接断开，正在重连…", false, clock.rtt(), resampler.errorMs(), resampler.playDelayMs());
-                    sched.schedule(UdpReceiverSession.this::connectWs, 1500, TimeUnit.MILLISECONDS);
+            old = ws;
+            ws = http.newWebSocket(req, new WebSocketListener() {
+                @Override public void onMessage(WebSocket webSocket, String text) {
+                    synchronized (wsLock) {
+                        if (ws != webSocket || closed) return;
+                    }
+                    try { handleWs(new JSONObject(text)); } catch (Exception ignored) {}
                 }
+                @Override public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                    if (response != null && response.code() == 403) {
+                        synchronized (wsLock) {
+                            if (ws != webSocket || closed) return;
+                            connected = false;
+                        }
+                        listener.onError("配对已失效，请重新输入房间码");
+                        return;
+                    }
+                    handleWsDisconnect(webSocket);
+                }
+                @Override public void onClosed(WebSocket webSocket, int code, String reason) {
+                    handleWsDisconnect(webSocket);
+                }
+            });
+        }
+        if (old != null) try { old.cancel(); } catch (Exception ignored) {}
+    }
+
+    private void handleWsDisconnect(WebSocket webSocket) {
+        synchronized (wsLock) {
+            if (ws != webSocket || closed) return;
+            connected = false;
+            if (reconnectFuture == null || reconnectFuture.isDone()) {
+                try {
+                    reconnectFuture = sched.schedule(this::connectWs, 1500, TimeUnit.MILLISECONDS);
+                } catch (RejectedExecutionException ignored) {}
             }
-            @Override public void onClosed(WebSocket webSocket, int code, String reason) {
-                connected = false;
-            }
-        });
+        }
+        listener.onState("连接断开，正在重连…", false, clock.rtt(), resampler.errorMs(), resampler.playDelayMs());
     }
 
     private void handleWs(JSONObject m) {
@@ -152,18 +194,30 @@ public final class UdpReceiverSession implements Closeable {
         if (w != null && !closed) w.send(o.toString());
     }
 
-    private synchronized void startUdp() {
-        if (closed || udpSocket != null) return;
+    private void startUdp() {
+        if (closed) return;
         try {
-            udpTarget = new InetSocketAddress(InetAddress.getByName(host), udpPort);
-            DatagramSocket s = new DatagramSocket();
-            s.setReceiveBufferSize(262144);
-            udpSocket = s;
-            threads("sw-udp-rx").newThread(() -> udpLoop(s)).start();
-            // Rapid initial 10-packet burst for <300ms sub-ms lock.
-            for (int i = 0; i < 10; i++) sched.schedule(this::sendPing, i * 35L, TimeUnit.MILLISECONDS);
-            sched.scheduleAtFixedRate(this::sendPing, 450, 450, TimeUnit.MILLISECONDS);
-            sched.scheduleAtFixedRate(this::sendSubAndStatus, 100, 1200, TimeUnit.MILLISECONDS);
+            InetSocketAddress target = new InetSocketAddress(InetAddress.getByName(host), udpPort);
+            synchronized (this) {
+                if (closed) return;
+                udpTarget = target;
+                if (udpSocket == null) {
+                    DatagramSocket s = new DatagramSocket();
+                    s.setReceiveBufferSize(262144);
+                    udpSocket = s;
+                    threads("sw-udp-rx").newThread(() -> udpLoop(s)).start();
+                }
+                if (!udpTimersStarted) {
+                    udpTimersStarted = true;
+                    sched.scheduleAtFixedRate(this::sendPing, 450, 450, TimeUnit.MILLISECONDS);
+                    sched.scheduleAtFixedRate(this::sendSubAndStatus, 100, 1200, TimeUnit.MILLISECONDS);
+                } else {
+                    sched.execute(this::sendSubAndStatus);
+                }
+                // Rapid initial 10-packet burst for <300ms sub-ms lock.
+                for (int i = 0; i < 10; i++) sched.schedule(this::sendPing, i * 35L, TimeUnit.MILLISECONDS);
+            }
+        } catch (RejectedExecutionException ignored) {
         } catch (IOException e) {
             listener.onError("UDP 初始化失败：" + e.getMessage());
         }
@@ -171,24 +225,26 @@ public final class UdpReceiverSession implements Closeable {
 
     private void sendPing() {
         DatagramSocket s = udpSocket;
-        if (closed || s == null || udpTarget == null) return;
+        InetSocketAddress target = udpTarget;
+        if (closed || s == null || target == null) return;
         try {
             ByteBuffer b = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN);
             b.put(UdpSync.M0).put(UdpSync.M1).put(UdpSync.VER).put(UdpSync.PING)
                 .putInt(pingSeq.incrementAndGet()).putDouble(Util.now()).putLong(keyHash).putInt(0);
-            s.send(new DatagramPacket(b.array(), 28, udpTarget));
+            s.send(new DatagramPacket(b.array(), 28, target));
         } catch (IOException ignored) {}
     }
 
     private void sendSubAndStatus() {
         DatagramSocket s = udpSocket;
-        if (closed || s == null || udpTarget == null) return;
+        InetSocketAddress target = udpTarget;
+        if (closed || s == null || target == null) return;
         try {
             ByteBuffer b = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
             b.put(UdpSync.M0).put(UdpSync.M1).put(UdpSync.VER).put(UdpSync.SUB)
                 .putLong(keyHash).putInt(codecPref).putFloat((float) outputLatencyMs)
                 .putFloat((float) clock.rtt()).putFloat((float) acousticOffsetMs).putInt(1);
-            s.send(new DatagramPacket(b.array(), 32, udpTarget));
+            s.send(new DatagramPacket(b.array(), 32, target));
         } catch (IOException ignored) {}
         if (connected) {
             sendWs(obj("type", "status", "rtt", clock.rtt(), "latency", outputLatencyMs,
@@ -197,10 +253,11 @@ public final class UdpReceiverSession implements Closeable {
     }
 
     private void sendUnsub(DatagramSocket s) throws IOException {
-        if (udpTarget == null) return;
+        InetSocketAddress target = udpTarget;
+        if (target == null) return;
         ByteBuffer b = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
         b.put(UdpSync.M0).put(UdpSync.M1).put(UdpSync.VER).put(UdpSync.UNSUB).putLong(keyHash);
-        s.send(new DatagramPacket(b.array(), 12, udpTarget));
+        s.send(new DatagramPacket(b.array(), 12, target));
     }
 
     private void udpLoop(DatagramSocket s) {
@@ -212,17 +269,22 @@ public final class UdpReceiverSession implements Closeable {
                 s.receive(pkt);
                 double t3 = Util.now();
                 int len = pkt.getLength();
-                if (len < 12) continue;
+                InetSocketAddress target = udpTarget;
+                if (len < 12 || target == null || !target.equals(pkt.getSocketAddress())) continue;
                 ByteBuffer in = ByteBuffer.wrap(buf, 0, len).order(ByteOrder.LITTLE_ENDIAN);
                 if (in.get(0) != UdpSync.M0 || in.get(1) != UdpSync.M1 || in.get(2) != UdpSync.VER) continue;
                 byte type = in.get(3);
                 if (type == UdpSync.PONG && len >= 36) {
-                    clock.observe(in.getDouble(8), in.getDouble(16), in.getDouble(24), t3);
+                    double t0 = in.getDouble(8), s1 = in.getDouble(16), s2 = in.getDouble(24);
+                    if (Double.isFinite(t0) && Double.isFinite(s1) && Double.isFinite(s2) && Double.isFinite(t3)) {
+                        clock.observe(t0, s1, s2, t3);
+                    }
                 } else if (type == UdpSync.AUDIO && len > 28 && clock.locked()) {
                     double capMs = in.getDouble(12);
                     double delayMs = in.getFloat(20);
                     byte codec = in.get(24);
                     int frames = in.getShort(26) & 0xFFFF;
+                    if (!Double.isFinite(capMs) || !Double.isFinite(delayMs) || frames <= 0 || frames > 4800) continue;
                     if (codec == UdpSync.CODEC_PCM16 && len >= 28 + frames * 4) {
                         resampler.pushPcm16(capMs, delayMs, buf, 28, frames);
                     } else if (codec == UdpSync.CODEC_ADPCM && len >= 28 + 8 + frames) {
@@ -235,14 +297,31 @@ public final class UdpReceiverSession implements Closeable {
     }
 
     @Override public void close() {
-        closed = true;
-        connected = false;
+        DatagramSocket s;
+        WebSocket w;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            connected = false;
+            s = udpSocket;
+            udpSocket = null;
+        }
+        synchronized (wsLock) {
+            if (reconnectFuture != null) {
+                reconnectFuture.cancel(false);
+                reconnectFuture = null;
+            }
+            w = ws;
+            ws = null;
+        }
         sched.shutdownNow();
-        if (ws != null) try { ws.close(1000, "bye"); } catch (Exception ignored) {}
-        DatagramSocket s = udpSocket;
+        http.dispatcher().cancelAll();
+        if (w != null) try { w.cancel(); } catch (Exception ignored) {}
         if (s != null) {
-            try { sendUnsub(s); } catch (Exception ignored) {}
-            s.close();
+            threads("sw-udp-close").newThread(() -> {
+                try { sendUnsub(s); } catch (Exception ignored) {}
+                finally { s.close(); }
+            }).start();
         }
         resampler.reset();
         http.dispatcher().executorService().shutdown();

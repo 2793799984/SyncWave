@@ -12,10 +12,22 @@
   <link rel="icon" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.png">
   <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/app.mjs"></script>
+  <link rel="modulepreload" href="/app.mjs">
+  <style>
+    #startup { position:fixed; inset:0; display:grid; place-content:center; justify-items:center;
+      gap:16px; padding:24px; background:#0a0a0a; color:#fafafa; text-align:center; font:16px/1.6 system-ui,sans-serif; }
+    #startup[hidden], #startup button[hidden] { display:none; }
+    #startup button { padding:10px 24px; border:0; border-radius:16px; background:#c4b5fd; color:#211736; cursor:pointer; }
+  </style>
+  <script type="module" src="/startup.mjs"></script>
 </head>
 <body>
-<div id="app">
+<div id="startup" role="status">
+  <span>正在加载 SyncWave…</span>
+  <button type="button" hidden>重新加载</button>
+  <noscript>需要在浏览器中启用 JavaScript 才能使用 SyncWave。</noscript>
+</div>
+<div id="app" hidden>
   <header class="top">
     <div class="brand"><img src="/icon.svg" alt="" width="36" height="36">SyncWave</div>
     <div class="spacer"></div>
@@ -119,7 +131,7 @@
     <button class="plain circle" id="mini-adjust" aria-label="调校本机"><i data-i="sliders"></i></button>
   </nav>
 </div>
-<section id="gate">
+<section id="gate" hidden>
   <div class="gate-card">
     <div class="signal"><img src="/icon.svg" alt="" width="68" height="68"></div>
     <h1 id="gate-title">正在连接房间</h1>
@@ -153,6 +165,10 @@
     <section data-sheet="adjust" data-title="调校本机">
       <label class="field">设备名称<input type="text" id="name" maxlength="28" autocomplete="off"></label>
       <div class="metrics"><div><small>网络往返</small><b id="ping-stat"></b></div><div><small>输出估算</small><b id="output-stat"></b></div><div><small>进度偏差</small><b id="drift-stat"></b></div></div>
+      <div class="sync-mode">
+        <label for="auto-sync">自动调节出声时间<input type="checkbox" role="switch" id="auto-sync" aria-describedby="sync-status" checked></label>
+        <p id="sync-status"></p>
+      </div>
       <div class="setting"><label for="delay">出声时间微调</label><output id="delay-val"></output></div>
       <div class="nudge"><button class="soft" id="earlier">−1</button><input type="range" id="delay" min="-250" max="250" step="1"><button class="soft" id="later">+1</button></div>
       <p class="fine">本机比另一台先响就调正值，后响就调负值。进度偏差是播放器估算，不含扬声器的实际声学时差。</p>
@@ -166,7 +182,7 @@
       <div class="add-row"><button class="soft" id="reset">恢复默认</button><button class="action" id="tick"><i data-i="pulse"></i>播放校准音</button></div>
       <div id="automatic" hidden>
         <button class="wide soft" id="calibrate"><i data-i="wave"></i>多机自动声学校准</button>
-        <p class="fine">支持 2–12 台设备自动对齐（多台接收机时以首台接收机为基准依次校准）。靠近放置并保持安静，每台约 4 秒，录音仅本机分析不保存。</p>
+        <p class="fine">请把设备靠近放置并保持安静。同步播放以建房设备为基准，逐台校准，每台约 4 秒。录音仅在本机分析，不保存。</p>
       </div>
     </section>
     <section data-sheet="share" data-title="分享点歌">
@@ -186,7 +202,7 @@
       <div class="add-row"><button class="action" id="music-lists">我的歌单</button><button class="soft" id="music-login">扫码登录</button><button class="plain secondary" id="music-out">断开</button></div>
       <button class="plain wide secondary" id="music-saved" hidden>收藏的歌单</button>
       <canvas id="music-qr" hidden></canvas><img hidden id="soda-qr" alt="汽水登录二维码">
-      <p class="fine">仅建房端能查看歌单。选歌后，房间成员可获取这首歌的音频。断开会清除本房间的登录信息，结束房间后需重新扫码。</p>
+      <p class="fine">仅建房端能查看歌单。选歌后，房间成员可获取这首歌的音频。登录信息加密保存在建房设备上，重启后自动恢复。点「断开」可清除该平台的登录信息。</p>
       <p role="status" id="music-status"></p>
       <button class="plain secondary" id="music-back" hidden>‹ 返回歌单</button>
       <div id="music-rows"></div>
@@ -222,6 +238,5 @@
   </div>
 </dialog>
 <div id="toast" role="status" aria-live="polite" hidden></div>
-<noscript>需要在浏览器中启用 JavaScript 才能使用 SyncWave。</noscript>
 </body>
 </html>

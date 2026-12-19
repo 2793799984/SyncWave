@@ -280,6 +280,7 @@ final class Dlna implements Closeable {
             if (!detail.equals(last)) {
                 try (Socket cb = new Socket()) {
                     cb.connect(new InetSocketAddress(target, callback.getPort()), 800);
+                    cb.setSoTimeout(1500);
                     String path = callback.getRawPath().isEmpty() ? "/" : callback.getRawPath();
                     if (callback.getRawQuery() != null) path += "?" + callback.getRawQuery();
                     byte[] payload = utf8(PRE + "<e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\"><e:property>"

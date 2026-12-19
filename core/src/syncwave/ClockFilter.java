@@ -22,7 +22,7 @@ public final class ClockFilter {
     public synchronized void reset(double estimate) {
         window.clear();
         anchorLocal = Util.now();
-        anchorOffset = estimate;
+        anchorOffset = Double.isFinite(estimate) ? estimate : 0;
         skew = 0;
         rttMs = 0;
         locked = false;
@@ -39,10 +39,12 @@ public final class ClockFilter {
     public synchronized double nowMs() { return nowMs(Util.now()); }
 
     public synchronized void observe(double t0, double s1, double s2, double t3) {
+        if (!Double.isFinite(t0) || !Double.isFinite(s1) || !Double.isFinite(s2) || !Double.isFinite(t3)) return;
         double delay = (t3 - t0) - (s2 - s1);
         if (!Double.isFinite(delay) || delay < -1.0 || delay > 600.0 || s2 < s1) return;
         double offset = ((s1 - t0) + (s2 - t3)) * 0.5;
         double mid = (t0 + t3) * 0.5;
+        if (!Double.isFinite(offset) || !Double.isFinite(mid)) return;
         if (!window.isEmpty() && mid - window.get(window.size() - 1).local > 15000) reset(offset);
         window.add(new Sample(mid, offset, Math.max(0, delay)));
         while (window.size() > 48 || (!window.isEmpty() && mid - window.get(0).local > 45000)) {

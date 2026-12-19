@@ -42,14 +42,24 @@ final class UpdateTests {
             Files.writeString(root.resolve("app/syncwave.jar"),"old");
             Files.writeString(root.resolve("notes.txt"),"user");
             Path lock=Files.writeString(root.resolve("SyncWave.exe"),"old");
+            Path status=zip.resolveSibling(zip.getFileName()+".status");
             try (java.nio.channels.FileChannel channel=java.nio.channels.FileChannel.open(lock,
                     StandardOpenOption.READ,com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
                 assert apply(root,zip,hash)!=0;
                 assert Files.readString(root.resolve("app/syncwave.jar")).equals("old");
+                String reason=readStatus(status);
+                assert !reason.isEmpty() && !"OK".equals(reason) : "Unexpected status: "+reason;
             }
             assert apply(root,zip,hash)==0;
             assert Files.readString(root.resolve("app/syncwave.jar")).equals("new");
             assert Files.readString(root.resolve("notes.txt")).equals("user");
+            assert "OK".equals(readStatus(status));
+            Path missing=temp.resolve("missing [1].zip");
+            Path missingStatus=missing.resolveSibling(missing.getFileName()+".status");
+            assert apply(root,missing,hash)!=0;
+            assert Files.exists(missingStatus) && !Files.exists(temp.resolve(".status"));
+            String missingReason=readStatus(missingStatus);
+            assert !missingReason.isEmpty() && !"OK".equals(missingReason) : "Unexpected missing status: "+missingReason;
         }
         byte[] bytes=Files.readAllBytes(zip); bytes[0]^=1; Files.write(zip,bytes);
         assert !pkg.valid();
@@ -61,5 +71,8 @@ final class UpdateTests {
         if (!p.waitFor(20,TimeUnit.SECONDS)) throw new AssertionError("Installer timed out");
         if (p.exitValue()!=0) System.out.println(Files.readString(zip.resolveSibling("install.log")));
         return p.exitValue();
+    }
+    static String readStatus(Path p) throws Exception {
+        return new String(Files.readAllBytes(p),java.nio.charset.Charset.defaultCharset()).trim();
     }
 }

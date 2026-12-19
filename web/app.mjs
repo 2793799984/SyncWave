@@ -2,7 +2,7 @@ import {setupMusic} from './music.mjs';
 import {Connection} from './connection.mjs';
 import {Player} from './player.mjs';
 import {icon} from './art.mjs';
-import {$,text,paintSlider,show,toast,buildInvite,gate,draw,updateClock} from './view.mjs';
+import {widgets,ask,sheetOpen,closeSheet,$,text,paintSlider,show,toast,buildInvite,gate,draw,updateClock} from './view.mjs';
 
 document.querySelectorAll('i[data-i]').forEach(el => icon(el,el.dataset.i));
 $('invite').setAttribute('aria-label','邀请设备');
@@ -12,6 +12,19 @@ const platform = /iPhone/.test(navigator.userAgent) ? 'iPhone' :
   /iPad/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 ? 'iPad' :
   /Android/.test(navigator.userAgent) ? 'Android 手机' : /Macintosh/.test(navigator.userAgent) ? 'Mac' :
   /Windows/.test(navigator.userAgent) ? 'Windows 电脑' : '浏览器';
+// Keep the existing room UI for iOS, including iPadOS in desktop mode.
+const dashboard = !['iPhone','iPad'].includes(platform) && !/iPod/.test(navigator.userAgent);
+if (dashboard) {
+  const theme = document.createElement('link');
+  theme.rel = 'stylesheet';
+  theme.href = '/dashboard.css';
+  const styled = new Promise((resolve,reject)=>{theme.onload=resolve;theme.onerror=reject;});
+  document.head.append(theme);
+  document.querySelector('meta[name="theme-color"]').content = '#0d0d0d';
+  const [{mount}] = await Promise.all([import('./dashboard.mjs'),styled]);
+  document.querySelector('link[href="/style.css"]').disabled = true;
+  Object.assign(widgets,mount());
+}
 let deviceName = storedName || native?.deviceName() || platform;
 let info, state, joined = false, entering = false;
 let install = false;
@@ -20,7 +33,7 @@ const handlers = {
   seeking:false,
   select: id => command('select',{id,play:true}),
   remove: track => {
-    if (confirm('从本次房间移除「' + track.name + '」？原文件会保留。')) command('remove',{id:track.id});
+    ask('从本次房间移除「' + track.name + '」？原文件会保留。',()=>command('remove',{id:track.id}));
   }
 };
 const render = () => {
@@ -43,16 +56,20 @@ const connection = new Connection({
   pair() {
     joined = false;
     player.disconnect();
-    gate('pair','加入 SyncWave','在建房设备点「邀请设备」，输入六位房间码。');
+    gate('pair','加入 SyncWave','在建房设备上打开「邀请设备」\n查看 6 位房间码。');
   },
   attempt(n) {
-    if (!joined && n === 0) gate('wait','正在连接房间','请确保设备连在同一个 Wi-Fi 下。');
+    if (!joined && n === 0) gate('wait','正在连接房间','请连接同一个 Wi-Fi。');
   },
   welcome(data) {
     info = data;
     $('updates').hidden = !data.owner || !native?.updateSettings;
     $('music-share').hidden = $('music-source').hidden = !data.owner;
     state = null;
+    if (dashboard) {
+      $('music-open').hidden = $('guide-music').hidden = !data.owner;
+      document.dispatchEvent(new Event('room-access'));
+    }
     player.identify(data.owner);
     hello();
     if (joined) {
@@ -61,7 +78,8 @@ const connection = new Connection({
     } else if (data.owner && native) {
       enter();
     } else {
-      gate('enter',data.owner ? '你的房间已开启' : '一起听歌','点击下方按钮，允许本机与房间同步播放。');
+      gate(data.owner ? 'host' : 'enter',data.owner ? '房间已开启' : '一起听歌',
+        data.owner ? '开启声音后，点击「邀请设备」\n就能让朋友扫码加入。' : '开启这台设备的声音，\n和房间里的其他设备同步播放。');
     }
   },
   state(data) {
@@ -83,7 +101,7 @@ const connection = new Connection({
   dropped(n) {
     player.disconnect();
     render();
-    if (!joined || n >= 3) gate('lost','房间连接中断','请检查 Wi-Fi。如果房间已重启，请重新扫码或输入新房间码。');
+    if (!joined || n >= 3) gate('lost','房间连接中断','请检查 Wi-Fi 后重试。\n房间重启后，请重新扫码或配对。');
     else toast('连接中断，正在重连…');
   }
 });
@@ -96,16 +114,18 @@ const hello = () => send({type:'hello', name:deviceName, unlocked:!!player.unloc
 const player = new Player(connection.clock,send,
   (id, signal) => connection.request('/api/track/' + id, {signal}).then(r => r.arrayBuffer()),
   render,toast);
-const close = () => $('sheet').close();
+const close = closeSheet;
 setupMusic(connection,()=>state?.suggestion?.url);
 const click = (id,fn) => $(id).addEventListener('click',fn);
 const motion = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 const scroll = id => {
+  if (dashboard) document.dispatchEvent(new CustomEvent('room-panel',{detail:id}));
   const target = $(id);
   target.scrollIntoView({block:'start',behavior:motion()});
+  if (dashboard) return target.animate?.([{opacity:.65},{opacity:1}],{duration:motion()==='instant'?0:450});
   target.animate?.([{borderColor:'#ff9071'},{borderColor:'rgba(255,255,255,.07)'}],{duration:motion()==='instant'?0:950});
 };
-click('go-player',()=>window.scrollTo({top:0,behavior:motion()}));
+click('go-player',()=>dashboard ? scroll('player') : window.scrollTo({top:0,behavior:motion()}));
 click('mini-play',()=>$(state?.live ? 'media-toggle':'play').click());
 click('mini-share',openShare);
 click('mini-adjust',adjust);
@@ -116,22 +136,25 @@ new IntersectionObserver(([entry])=>{
   $('compact').hidden = entry.isIntersecting || entry.boundingClientRect.bottom >= 0;
 }).observe(document.querySelector('.title'));
 // Drag only from the header so sliders and scrolling inside a sheet keep their gestures.
-const handle = document.querySelector('.sheet-head');
-let pull = null;
-handle.addEventListener('pointerdown',e=>{
-  if (e.target.closest('button') || e.pointerType !== 'touch' || !e.isPrimary || !matchMedia('(max-width:540px)').matches) return;
-  handle.setPointerCapture(e.pointerId);
-  pull = {id:e.pointerId,y:e.clientY};
-});
-handle.addEventListener('pointermove',e=>{
-  if (pull?.id === e.pointerId) $('sheet').style.transform = 'translateY('+Math.max(0,e.clientY-pull.y)+'px)';
-});
-for (const type of ['pointerup','pointercancel','lostpointercapture']) handle.addEventListener(type,e=>{
-  if (pull?.id !== e.pointerId) return;
-  $('sheet').style.removeProperty('transform');
-  if (type === 'pointerup' && e.clientY - pull.y > 76) close();
-  pull = null;
-});
+if (!dashboard) setupDrag();
+function setupDrag() {
+  const handle = document.querySelector('.sheet-head');
+  let pull = null;
+  handle.addEventListener('pointerdown',e=>{
+    if (e.target.closest('button') || e.pointerType !== 'touch' || !e.isPrimary || !matchMedia('(max-width:540px)').matches) return;
+    handle.setPointerCapture(e.pointerId);
+    pull = {id:e.pointerId,y:e.clientY};
+  });
+  handle.addEventListener('pointermove',e=>{
+    if (pull?.id === e.pointerId) $('sheet').style.transform = 'translateY('+Math.max(0,e.clientY-pull.y)+'px)';
+  });
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) handle.addEventListener(type,e=>{
+    if (pull?.id !== e.pointerId) return;
+    $('sheet').style.removeProperty('transform');
+    if (type === 'pointerup' && e.clientY - pull.y > 76) close();
+    pull = null;
+  });
+}
 
 async function enter() {
   if (entering) return;
@@ -141,7 +164,7 @@ async function enter() {
   $('enter').disabled = false;
   entering = false;
   if (!ok || !connection.connected) {
-    if (connection.connected) gate('enter','开启本机声音','请点击下方按钮允许音频播放。');
+    if (connection.connected) gate('enter','声音尚未开启','请再点一次，允许这台设备播放声音。');
     return;
   }
   joined = true;
@@ -160,10 +183,20 @@ async function enter() {
 
 function adjust() {
   $('name').value = deviceName;
+  syncSwitch();
   for (const id of ['trim','delay','jitter']) localSetting(id,player[id],false);
   show('adjust');
   updateClock(state,player,false);
 }
+function syncSwitch() {
+  $('auto-sync').checked = player.autoSync;
+  $('auto-sync').dispatchEvent(new Event('sync-value'));
+}
+$('auto-sync').onchange = e => {
+  player.setLocal('autoSync',e.target.checked);
+  if (player.autoSync && connection.connected) connection.sample();
+  updateClock(state,player,false);
+};
 function localSetting(id,value,save=true) {
   paintSlider($(id),value);
   const n = Number($(id).value);
@@ -178,47 +211,86 @@ click('pair-phone',()=>$('invite').click());
 click('network',()=>scroll('devices'));
 click('show-queue',()=>scroll('library'));
 click('adjust',adjust);
-click('reset',()=>{localSetting('delay',0);localSetting('trim',100);localSetting('jitter',55);});
+click('reset',()=>{
+  localSetting('delay',0);
+  localSetting('trim',100);
+  localSetting('jitter',55);
+  player.setLocal('autoSync',true);
+  syncSwitch();
+  updateClock(state,player,false);
+});
 click('earlier',()=>localSetting('delay',player.delay-1));
 click('later',()=>localSetting('delay',player.delay+1));
 click('tick',()=>{close(); handlers.select('tick');});
 click('calibrate',()=>{
+  if (!state) return;
   const active = state.devices.filter(d=>d.unlocked);
   if (active.length < 2)
     return toast('请先让至少两台设备加入房间并开启声音');
   if (state.muted || state.level < 10 || player.trim < 10) return toast('请先将设备音量调到适中');
-  close(); native?.calibrate();
+  if (!player.unlocked || !player.clock.locked) return toast('请开启声音并等待时钟同步');
+  close();
+  if (info.desktopCalibration) {
+    toast('请在电脑的 SyncWave 窗口确认使用麦克风');
+    command('calibrate');
+  } else native?.calibrate();
 });
 click('demo',()=>{handlers.select('demo');$('go-player').click();});
 click('enter',enter);
-click('recover',()=>connection.connect());
+click('recover',()=>connection.reconnect());
 click('re-pair',()=>connection.forget());
 click('retry',()=>player.retry());
 click('unlock-again',enter);
+if (dashboard) {
+  document.addEventListener('open-settings',()=>show('appearance'));
+  click('guide-demo',()=>{closeSheet(); $('demo').click();});
+  click('guide-music',()=>$('music-open').click());
+}
 click('help',()=>show('help'));
 click('updates',()=>native?.updateSettings?.());
 click('source',()=>show('source'));
-click('close',close);
+if (!dashboard) click('close',close);
 click('cast-help',()=>show('source'));
 click('relay',()=>show('source'));
 click('exit',()=>{
   if (info.owner && native) {
-    if (confirm('结束房间并清空本次临时歌曲？')) native.endRoom();
+    ask('结束房间并清空本次临时歌曲？',()=>native.endRoom());
   } else if (info.owner) toast('关闭 Windows 的 SyncWave 房间窗口即可结束房间');
   else { close(); connection.forget(); }
 });
-$('sheet').addEventListener('click',e => {
+if (!dashboard) $('sheet').addEventListener('click',e => {
   const rect = $('sheet').getBoundingClientRect();
   if (e.target === $('sheet') && (e.clientX < rect.left || e.clientX > rect.right ||
     e.clientY < rect.top || e.clientY > rect.bottom)) close();
 });
-$('sheet').addEventListener('close',()=>{
+if (!dashboard) $('sheet').addEventListener('close',()=>{
   if ($('toast').parentElement === $('sheet')) document.body.append($('toast'));
 });
+function pinError(message) {
+  if (!dashboard) return toast(message);
+  text('pin-error',message);
+  $('pin').setAttribute('aria-invalid',String(!!message));
+}
+if (dashboard) $('pin').addEventListener('input',()=>pinError(''));
 $('pair').onsubmit = async e => {
   e.preventDefault();
-  try { await connection.pair($('pin').value.trim()); }
-  catch (err) { toast(err.message || '无法配对'); }
+  const pin = $('pin'), submit = $('pair').querySelector('button');
+  if (submit.disabled) return;
+  if (!pin.validity.valid) return pinError('请输入 6 位数字房间码');
+  if (dashboard) {
+    pinError('');
+    text('pair-label','正在验证…');
+  }
+  submit.disabled = pin.readOnly = true;
+  try {
+    await connection.pair(pin.value);
+    pin.value = '';
+  } catch (err) {
+    pinError(err instanceof TypeError ? '无法连接房间，请检查 Wi-Fi 后重试' : err.message || '无法配对');
+  } finally {
+    submit.disabled = pin.readOnly = false;
+    if (dashboard) text('pair-label','加入房间');
+  }
 };
 $('name').onchange = () => {
   deviceName = $('name').value.trim() || platform;
@@ -227,35 +299,39 @@ $('name').onchange = () => {
 };
 for (const id of ['trim','delay','jitter']) $(id).oninput = e => localSetting(id,Number(e.target.value));
 $('address').onchange = ()=>buildInvite(info,install);
-click('copy',async()=>{
-  const link = $('address').value + (install ? info.installer : '#' + info.key);
+async function copyInvitation(link,label) {
   try {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link);
     else {
       const t = document.createElement('textarea');
       t.value = link;
-      $('sheet').append(t);
+      $('sheet-body').append(t);
       t.select(); t.setSelectionRange(0,link.length);
       const result = document.execCommand('copy');
       t.remove();
       if (!result) throw new Error();
     }
-    toast(install ? '下载链接已复制' : '邀请链接已复制');
-  } catch { prompt('长按复制邀请链接',link); }
-});
+    toast(label+'已复制');
+  } catch { prompt('请复制'+label,link); }
+}
+click('copy',()=>copyInvitation($('address').value + (install ? info.installer : '#' + info.key),
+  install ? '下载链接' : '邀请链接'));
+if (dashboard) click('pin-box',()=>copyInvitation($('room-code').textContent,'房间码'));
 
 click('play',async()=>{
   if (!player.unlocked) { await enter(); if (!player.unlocked) return; }
+  if (!state) return;
   command(state.mode === 'paused' ? 'play' : 'pause');
 });
 click('next',()=>command('next'));
 click('prev',()=>command('prev'));
 click('repeat',()=>{
+  if (!state) return;
   const value = {list:'one',one:'stop',stop:'list'}[state.repeat];
   command('repeat',{value});
   toast({list:'列表循环',one:'单曲循环',stop:'顺序播放，到末尾停止'}[value]);
 });
-click('mute',()=>command('volume',{value:state.level,mute:!state.muted}));
+click('mute',()=>{ if (state) command('volume',{value:state.level,mute:!state.muted}); });
 $('seek').oninput = e => {
   handlers.seeking = true;
   paintSlider(e.target);
@@ -336,16 +412,19 @@ click('submit-link', async()=>{
 });
 click('dismiss',()=>command('dismiss'));
 click('open-link',()=>{
-  const url = state.suggestion?.url;
+  const url = state?.suggestion?.url;
   if (!url) return;
   if (info.owner && native) native.openSong(url);
   else window.open(url,'_blank','noopener,noreferrer');
 });
-click('cast-toggle',()=>{command('cast',{enabled:!state.cast});close();});
+click('cast-toggle',()=>{ if (!state) return; command('cast',{enabled:!state.cast});close();});
 click('live-toggle',()=>{
-  if (!native || !info.owner) return;
+  if (!native || !info.owner || !state) return;
   if (state.live) native.stopLive();
-  else native.requestLive($('hardware').checked,$('keys').checked);
+  else {
+    const checked = id => dashboard ? $(id).getAttribute('aria-checked') === 'true' : $(id).checked;
+    native.requestLive(checked('hardware'),checked('keys'));
+  }
   close();
 });
 click('native-join',()=>{ close(); native?.openNativeReceiver?.(); });
@@ -364,7 +443,7 @@ if ('mediaSession' in navigator) {
   }); } catch {}
 }
 window.addEventListener('keydown',e=>{
-  if (e.code === 'Space' && e.target === document.body && joined && !$('sheet').open && !state?.live) {
+  if (e.code === 'Space' && e.target === document.body && joined && !sheetOpen() && !state?.live) {
     e.preventDefault(); $('play').click();
   }
 });
@@ -372,12 +451,17 @@ document.addEventListener('visibilitychange',()=>{
   if (!document.hidden && joined && player.allowed) {
     if (!player.running) player.ctx.resume().catch(()=>{});
     else player.recover();
+    try { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(()=>{}); } catch {}
   }
 });
 window.addEventListener('pagehide',()=>{player.disconnect(); connection.stop();});
 window.addEventListener('pageshow',e=>{if (e.persisted) connection.connect();});
 window.onSyncWaveBack = () => {
-  if ($('sheet').open) {close();return true;}
+  if (document.querySelector('[data-sidebar="sidebar"][data-mobile]')) {
+    window.dispatchEvent(new Event('syncwave:close-navigation'));
+    return true;
+  }
+  if (sheetOpen()) {close();return true;}
   return false;
 };
 setInterval(()=>{if (joined && state && !document.hidden) updateClock(state,player,handlers.seeking);},100);

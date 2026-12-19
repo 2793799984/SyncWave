@@ -99,13 +99,20 @@ public final class UdpSync implements Closeable {
                     socket.send(new DatagramPacket(pong.array(), 36, from));
                 } else if (type == SUB && pkt.getLength() >= 32) {
                     if (!authed(in.getLong(4))) continue;
-                    Sub sub = subs.computeIfAbsent(from, Sub::new);
-                    sub.codecPref = in.getInt(12);
-                    sub.outputLatency = limit(in.getFloat(16), 0, 400);
-                    sub.rtt = limit(in.getFloat(20), 0, 600);
-                    sub.acousticOffset = limit(in.getFloat(24), -250, 250);
-                    sub.flags = in.getInt(28);
-                    sub.lastSeen = s1;
+                    if (!subs.containsKey(from) && subs.size() >= 24) continue;
+                    int codec = in.getInt(12), flags = in.getInt(28);
+                    double outLat = limit(in.getFloat(16), 0, 400), rtt = limit(in.getFloat(20), 0, 600),
+                        offset = limit(in.getFloat(24), -250, 250);
+                    subs.compute(from, (k, existing) -> {
+                        Sub sub = existing != null ? existing : new Sub(k);
+                        sub.codecPref = codec;
+                        sub.outputLatency = outLat;
+                        sub.rtt = rtt;
+                        sub.acousticOffset = offset;
+                        sub.flags = flags;
+                        sub.lastSeen = s1;
+                        return sub;
+                    });
                 } else if (type == UNSUB && pkt.getLength() >= 12 && authed(in.getLong(4))) {
                     subs.remove(from);
                 }

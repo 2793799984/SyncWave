@@ -50,12 +50,12 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(Color.rgb(17,19,24));
-        getWindow().setNavigationBarColor(Color.rgb(17,19,24));
+        getWindow().setStatusBarColor(Color.rgb(13,13,13));
+        getWindow().setNavigationBarColor(Color.rgb(13,13,13));
         web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(17,19,24));
+        web.setBackgroundColor(Color.rgb(13,13,13));
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(17,19,24));
+        root.setBackgroundColor(Color.rgb(13,13,13));
         root.addView(web, new FrameLayout.LayoutParams(-1,-1));
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -364,14 +364,14 @@ public final class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setSingleLine();
         input.setTextSize(16);
-        input.setTextColor(0xfff4f4f6);
-        input.setHintTextColor(0xff9ba0af);
+        input.setTextColor(0xfffafafa);
+        input.setHintTextColor(0xffa3a3a3);
         input.setHint(hint);
         input.setPadding(dp(14),dp(13),dp(14),dp(13));
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(dp(13));
-        bg.setColor(0xff15171e);
-        bg.setStroke(dp(1),0xff353844);
+        bg.setCornerRadius(dp(6));
+        bg.setColor(0xff101010);
+        bg.setStroke(dp(1),0xff383838);
         input.setBackground(bg);
         return input;
     }
@@ -383,14 +383,14 @@ public final class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(24),0,dp(24),dp(10));
         boolean running = service.receiving();
-        box.addView(receiverLabel(running ? "●  正在接收房间音频" : "●  尚未连接 · UDP 接收", running ? 0xff77dfb7 : 0xffffad91));
-        TextView addressLabel = receiverLabel("建房地址或邀请链接",0xfff4f4f6);
+        box.addView(receiverLabel(running ? "●  正在接收房间音频" : "●  尚未连接 · UDP 接收", running ? 0xff77dfb7 : 0xffcccccc));
+        TextView addressLabel = receiverLabel("建房地址或邀请链接",0xfffafafa);
         EditText addr = receiverField("例如 192.168.1.8:8765");
         addr.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         addr.setText(prefs.getString("host", ""));
         addr.setId(View.generateViewId());
         addressLabel.setLabelFor(addr.getId());
-        TextView pinLabel = receiverLabel("房间码",0xfff4f4f6);
+        TextView pinLabel = receiverLabel("房间码",0xfffafafa);
         EditText pin = receiverField("输入六位数字");
         pin.setId(View.generateViewId());
         pinLabel.setLabelFor(pin.getId());
@@ -398,7 +398,7 @@ public final class MainActivity extends Activity {
         pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
         pin.setLetterSpacing(.12f);
         box.addView(addressLabel); box.addView(addr); box.addView(pinLabel); box.addView(pin);
-        box.addView(receiverLabel("连接同一个 Wi-Fi。使用完整邀请链接时，无需输入房间码。",0xffb4b9c9));
+        box.addView(receiverLabel("连接同一个 Wi-Fi。使用完整邀请链接时，无需输入房间码。",0xffb5b5b5));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("加入其他房间").setView(scroll)
@@ -438,20 +438,32 @@ public final class MainActivity extends Activity {
         host = host.replaceAll("/.*$", "");
         int port = 8765;
         int colon = host.lastIndexOf(':');
-        if (colon > 0) { try { port = Integer.parseInt(host.substring(colon + 1)); host = host.substring(0, colon); } catch (Exception ignored) {} }
+        if (colon > 0) {
+            try { port = Integer.parseInt(host.substring(colon + 1)); host = host.substring(0, colon); }
+            catch (Exception e) { toast("端口格式无效"); return; }
+        }
+        if (host.isEmpty() || port < 1 || port > 65535) { toast("房主地址或端口无效"); return; }
         prefs.edit().putString("host", host + ":" + port).remove("pin").apply();
         double offset = prefs.getFloat("offset", 0f);
         String name = new Bridge().deviceName() + " (UDP)";
-        service.startNativeReceiver(host, port, key != null && !key.isEmpty() ? key : pinVal,
-            key == null || key.isEmpty(), name, offset, new UdpReceiverSession.Listener() {
-                @Override public void onState(String s, boolean c, double rtt, double drift, double delay) {}
-                @Override public void onCalibrated(int delayMs) {
-                    prefs.edit().putFloat("offset", delayMs).apply();
-                    runOnUiThread(() -> toast("原生接收端声学校准完成：" + delayMs + " ms"));
-                }
-                @Override public void onError(String msg) { runOnUiThread(() -> toast(msg)); }
-            });
-        toast("已启动原生低延迟 UDP 接收（支持息屏同步）");
+        Context app = getApplicationContext();
+        Handler uiHandler = new Handler(Looper.getMainLooper());
+        try {
+            service.startNativeReceiver(host, port, key != null && !key.isEmpty() ? key : pinVal,
+                key == null || key.isEmpty(), name, offset, new UdpReceiverSession.Listener() {
+                    @Override public void onState(String s, boolean c, double rtt, double drift, double delay) {}
+                    @Override public void onCalibrated(int delayMs) {
+                        prefs.edit().putFloat("offset", delayMs).apply();
+                        uiHandler.post(() -> Toast.makeText(app, "原生接收端声学校准完成：" + delayMs + " ms", Toast.LENGTH_LONG).show());
+                    }
+                    @Override public void onError(String msg) {
+                        uiHandler.post(() -> Toast.makeText(app, msg, Toast.LENGTH_LONG).show());
+                    }
+                });
+            toast("已启动原生低延迟 UDP 接收（支持息屏同步）");
+        } catch (RuntimeException e) {
+            toast(e.getMessage() != null ? e.getMessage() : "原生接收启动失败");
+        }
     }
 
     private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_LONG).show(); }

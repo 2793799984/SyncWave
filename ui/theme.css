@@ -1,0 +1,148 @@
+@import "tailwindcss" source(none);
+@import "tw-animate-css";
+@import "./layout.css";
+@source "./components";
+@source "./*.tsx";
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant data-active (&:is([data-state=active],[data-active=true]));
+@custom-variant data-checked (&[data-state=checked]);
+@custom-variant data-unchecked (&[data-state=unchecked]);
+@custom-variant data-open (&[data-state=open]);
+@custom-variant data-closed (&[data-state=closed]);
+@custom-variant data-horizontal (&[data-orientation=horizontal]);
+@custom-variant data-vertical (&[data-orientation=vertical]);
+
+@font-face {
+  font-family:Geist; src:url("/geist.woff") format("woff");
+  font-weight:100 900; font-display:swap;
+}
+@font-face {
+  font-family:"Noto Sans SC UI"; src:url("/noto-sc.woff") format("woff");
+  font-weight:100 900; font-display:swap;
+}
+@theme {
+  --font-sans:var(--room-font);
+  --text-xs:calc(.75rem * var(--text-scale));
+  --text-sm:calc(.875rem * var(--text-scale));
+  --text-base:calc(1rem * var(--text-scale));
+  --text-lg:calc(1.125rem * var(--text-scale));
+  --text-xl:calc(1.25rem * var(--text-scale));
+  --text-2xl:calc(1.5rem * var(--text-scale));
+  --breakpoint-md:850px;
+  --color-background:#0a0a0a;
+  --color-foreground:#fafafa;
+  --color-card:#171717;
+  --color-card-foreground:#fafafa;
+  --color-popover:#171717;
+  --color-popover-foreground:#fafafa;
+  --color-primary:#c4b5fd;
+  --color-primary-foreground:#211736;
+  --color-secondary:#262626;
+  --color-secondary-foreground:#fafafa;
+  --color-muted:#262626;
+  --color-muted-foreground:#a3a3a3;
+  --color-accent:#262626;
+  --color-accent-foreground:#fafafa;
+  --color-border:#ffffff1a;
+  --color-input:#ffffff26;
+  --color-ring:var(--color-primary);
+  --color-destructive:#ff6467;
+  --color-chart-1:var(--color-primary);
+  --color-chart-2:#737373;
+  --color-chart-3:#525252;
+  --color-chart-4:#404040;
+  --color-chart-5:#262626;
+  --color-sidebar:#171717;
+  --color-sidebar-foreground:#fafafa;
+  --color-sidebar-accent:#262626;
+  --color-sidebar-accent-foreground:#fafafa;
+  --color-sidebar-primary:var(--color-primary);
+  --color-sidebar-primary-foreground:var(--color-primary-foreground);
+  --color-sidebar-border:#ffffff1a;
+  --color-sidebar-ring:var(--color-primary);
+}
+@layer base {
+  :root {
+    color-scheme:dark; --radius:1rem; --popover:var(--color-popover); --popover-foreground:var(--color-foreground); --border:var(--color-border);
+    -webkit-tap-highlight-color:transparent; -webkit-text-size-adjust:100%;
+  }
+  * { @apply border-border outline-ring/50; }
+  :root {
+    --room-font:Geist,"Noto Sans SC UI","HarmonyOS Sans SC","Microsoft YaHei UI",sans-serif;
+    --text-scale:1;
+  }
+  :root.bold-text {
+    --font-weight-normal:600;
+    --font-weight-medium:650;
+    --font-weight-semibold:700;
+    font-weight:600;
+  }
+  body { @apply bg-background text-foreground text-base; }
+  button:enabled { cursor:pointer; }
+  [hidden] { display:none!important; }
+  html { scroll-padding-block:1rem 6rem; }
+  @media (prefers-reduced-motion:reduce) {
+    *, *::before, *::after { animation-duration:.01ms!important; transition-duration:0s!important; }
+  }
+}
+
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after {
+  animation-duration:.01ms!important;
+  animation-iteration-count:1!important;
+  transition-duration:0s!important;
+}
+.reduce-motion .record { animation:none; }
+
+:root:not(.dark) {
+  color-scheme:light;
+  --color-background:#fff;
+  --color-foreground:#171717;
+  --color-card:#fff;
+  --color-card-foreground:#171717;
+  --color-popover:#fff;
+  --color-popover-foreground:#171717;
+  --color-primary:#6743c0;
+  --color-primary-foreground:#fafafa;
+  --color-secondary:#f5f5f5;
+  --color-secondary-foreground:#171717;
+  --color-muted:#f5f5f5;
+  --color-muted-foreground:#626262;
+  --color-accent:#ededed;
+  --color-accent-foreground:#171717;
+  --color-border:#e5e5e5;
+  --color-input:#d4d4d4;
+  --color-destructive:#b91c1c;
+  --color-chart-1:var(--color-primary);
+  --color-sidebar:#fafafa;
+  --color-sidebar-foreground:#171717;
+  --color-sidebar-accent:#ededed;
+  --color-sidebar-accent-foreground:#171717;
+  --color-sidebar-border:#e5e5e5;
+}
+.palette-preview, .adjusted-accent [data-slot=button][data-variant=default] {
+  background-color:var(--button-color);
+  color:var(--button-ink);
+}
+.adjusted-accent :is(.palette-preview,[data-slot=button][data-variant=default]) {
+  outline:1px solid var(--color-input);
+}
+.adjusted-accent [data-slot=button][data-variant=default]:enabled:hover {
+  background-color:color-mix(in srgb,var(--button-color) 92%,var(--button-ink));
+}
+.color-channel [data-slot=slider-track] {
+  height:8px;
+  background:linear-gradient(to right,var(--gradient));
+  box-shadow:inset 0 0 0 1px var(--color-border);
+}
+.color-channel [data-slot=slider-range] { background:transparent; }
+@media (max-width:420px) {
+  [data-slot=dialog-content]:has([data-sheet=appearance]:not([hidden])) { padding:1rem; gap:1rem }
+}
+@theme {
+  --animate-accordion-down:accordion-down .2s ease-out;
+  --animate-accordion-up:accordion-up .2s ease-out;
+  @keyframes accordion-down { from { height:0 } to { height:var(--radix-accordion-content-height) } }
+  @keyframes accordion-up { from { height:var(--radix-accordion-content-height) } to { height:0 } }
+}
+

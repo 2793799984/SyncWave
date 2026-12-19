@@ -3,16 +3,23 @@ package syncwave;
 import org.json.JSONObject;
 import java.net.*;
 import java.io.*;
+import java.nio.*;
+import javax.sound.sampled.TargetDataLine;
+import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.*;
 import static syncwave.Util.*;
 
 public final class RoomTests {
     private static final class Stub implements Room.Peer, Room.Hooks {
         boolean owner;
+        boolean desktop;
+        int requests;
         String id=token(5);
         List<JSONObject> inbox=new ArrayList<>();
         Stub(boolean local) { owner=local; }
-        public boolean android(){ return true; }
+        public boolean android(){ return !desktop; }
+        public void requestCalibration(Room.Peer peer){ requests++; }
         public boolean casting(){ return false; }
         public void changeCasting(boolean value, Room.Peer owner) {}
         public void sourceVolume(int n) {}
@@ -31,7 +38,9 @@ public final class RoomTests {
         xml();
         network();
         acoustic();
+        desktopCalibration();
         udpSyncCore();
+        udpReceiverSessionLifecycle();
         System.out.println("PASS Java room barrier, device control, shares, UPnP, network policy, acoustic estimator and UDP sync core");
     }
 
@@ -135,6 +144,46 @@ public final class RoomTests {
         return mic;
     }
 
+    static void desktopCalibration() throws Exception {
+        Stub host = new Stub(true), early = new Stub(false), late = new Stub(false);
+        host.desktop = true;
+        Room room = new Room(host);
+        for (Stub peer : new Stub[]{host, early, late}) {
+            assert room.attach(peer, obj());
+            room.handle(peer, obj("type","hello","unlocked",true));
+            room.handle(peer, obj("type","ready","id","demo","ms",32000,
+                "delay",peer == early ? -230 : 0,"latency",145));
+        }
+        room.handle(late, obj("type","status","udp",true,"unlocked",true));
+        room.handle(host, obj("type","play"));
+        assert room.snapshot().optDouble("at") - now() > 400;
+        room.handle(early, obj("type","calibrate"));
+        assert host.requests == 0 && room.beginProbe(early) == null;
+        room.handle(host, obj("type","calibrate"));
+        assert host.requests == 1 && room.snapshot().optString("mode").equals("playing");
+
+        // Exercise the same little-endian microphone reads as Windows without opening a device.
+        ByteBuffer input = ByteBuffer.allocate(Acoustic.SAMPLES * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int skew : new int[]{-39, 48})
+            for (short sample : synth(skew,false,false)) input.putShort(sample);
+        input.flip();
+        TargetDataLine mic = (TargetDataLine) java.lang.reflect.Proxy.newProxyInstance(
+            RoomTests.class.getClassLoader(), new Class<?>[]{TargetDataLine.class}, (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "available": return Math.min(input.remaining(), 3072);
+                    case "read": input.get((byte[])args[0], (int)args[1], (int)args[2]); return args[2];
+                    case "start": case "stop": case "flush": return null;
+                    default: throw new AssertionError(method);
+                }
+            });
+        WindowsSpeakerCheck.calibrate(room, host, mic);
+        assert !input.hasRemaining();
+        assert host.last().optInt("delay",-1) == 0;
+        assert early.last().optInt("delay") == 39 && late.last().optInt("delay") == -48;
+        assert room.snapshot().optString("mode").equals("paused");
+        room.close();
+    }
+
     static void acoustic() {
         for(int d : new int[]{-204,-39,-3,0,8,48,137,223}) {
             Integer result=Acoustic.estimate(synth(d,false,false));
@@ -198,5 +247,110 @@ public final class RoomTests {
         room.finishProbe(p2, -9);
         assert room.nextProbe() == null;
         room.close();
+    }
+
+    private static Socket acceptWs(ServerSocket server, int udpPort) throws Exception {
+        Socket s = server.accept();
+        BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+        String key = null, line;
+        while ((line = in.readLine()) != null && !line.isEmpty()) {
+            if (line.toLowerCase(Locale.ROOT).startsWith("sec-websocket-key:")) key = line.substring(18).trim();
+        }
+        byte[] sha = MessageDigest.getInstance("SHA-1").digest(utf8(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+        String accept = Base64.getEncoder().encodeToString(sha);
+        OutputStream out = s.getOutputStream();
+        out.write(utf8("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"));
+        byte[] msg = utf8(obj("type", "welcome", "now", now(), "udpPort", udpPort).toString());
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        frame.write(0x81);
+        if (msg.length < 126) frame.write(msg.length);
+        else { frame.write(126); frame.write((msg.length >> 8) & 255); frame.write(msg.length & 255); }
+        frame.write(msg);
+        out.write(frame.toByteArray());
+        out.flush();
+        return s;
+    }
+
+    private static byte[] audioPacket(double capMs, float delayMs, int frames, int payloadBytes) {
+        ByteBuffer b = ByteBuffer.allocate(28 + payloadBytes).order(ByteOrder.LITTLE_ENDIAN);
+        b.put(UdpSync.M0).put(UdpSync.M1).put(UdpSync.VER).put(UdpSync.AUDIO)
+            .putInt(1).putInt(48000).putDouble(capMs).putFloat(delayMs)
+            .put(UdpSync.CODEC_PCM16).put((byte) 2).putShort((short) frames);
+        for (int i = 0; i + 1 < payloadBytes; i += 2) b.putShort(28 + i, (short) 1000);
+        return b.array();
+    }
+
+    private static Thread pumpUdp(DatagramSocket sock, CountDownLatch seen, InetSocketAddress[] peerAddr) {
+        Thread t = new Thread(() -> {
+            byte[] buf = new byte[256];
+            DatagramPacket p = new DatagramPacket(buf, buf.length);
+            ByteBuffer pong = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN);
+            while (!sock.isClosed()) {
+                try {
+                    p.setLength(buf.length);
+                    sock.receive(p);
+                    if (peerAddr != null) peerAddr[0] = (InetSocketAddress) p.getSocketAddress();
+                    ByteBuffer in = ByteBuffer.wrap(buf, 0, p.getLength()).order(ByteOrder.LITTLE_ENDIAN);
+                    if (p.getLength() >= 28 && in.get(3) == UdpSync.PING) {
+                        double s1 = now();
+                        pong.clear();
+                        pong.put(UdpSync.M0).put(UdpSync.M1).put(UdpSync.VER).put(UdpSync.PONG)
+                            .putInt(in.getInt(4)).putDouble(in.getDouble(8)).putDouble(s1).putDouble(now()).putFloat(80f);
+                        sock.send(new DatagramPacket(pong.array(), 36, p.getSocketAddress()));
+                    }
+                    if (p.getLength() >= 12 && in.get(3) == UdpSync.PING) seen.countDown();
+                } catch (IOException ignored) {}
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
+    static void udpReceiverSessionLifecycle() throws Exception {
+        try (ServerSocket wsServer = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+             DatagramSocket udp1 = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+             DatagramSocket udp2 = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"))) {
+            wsServer.setSoTimeout(6000);
+            CountDownLatch udp1Seen = new CountDownLatch(1), udp2Seen = new CountDownLatch(5);
+            InetSocketAddress[] peer2 = new InetSocketAddress[1];
+            pumpUdp(udp1, udp1Seen, null);
+            pumpUdp(udp2, udp2Seen, peer2);
+            UdpReceiverSession session = new UdpReceiverSession("127.0.0.1", wsServer.getLocalPort(), "rx-test",
+                (status, connected, rtt, drift, delay) -> {});
+            Socket ws2 = null;
+            try {
+                session.startWithKey("test-key");
+                try (Socket ws1 = acceptWs(wsServer, udp1.getLocalPort())) {
+                    assert udp1Seen.await(5, TimeUnit.SECONDS) : "Expected initial UDP packet on udp1";
+                    ws1.getOutputStream().write(new byte[]{(byte) 0x88, 0x02, 0x03, (byte) 0xE8});
+                    ws1.getOutputStream().flush();
+                }
+                ws2 = acceptWs(wsServer, udp2.getLocalPort());
+                assert udp2Seen.await(5, TimeUnit.SECONDS) : "Expected UDP packets on new udp2 port after WS 1000 close";
+                long deadline = System.currentTimeMillis() + 2000;
+                while (!session.clock().locked() && System.currentTimeMillis() < deadline) Thread.sleep(20);
+                assert session.clock().locked() : "Clock did not lock on udp2";
+                double baseCap = now();
+                byte[][] pkts = new byte[][]{
+                    audioPacket(baseCap, 80f, 240, 960),
+                    audioPacket(Double.NaN, 80f, 240, 960),
+                    audioPacket(baseCap + 5.0, Float.NaN, 240, 960),
+                    audioPacket(baseCap + 5.0, 80f, 0, 0),
+                    audioPacket(baseCap + 5.0, 80f, 4801, 40),
+                    audioPacket(baseCap + 5.0, 80f, 240, 960)
+                };
+                for (byte[] pkt : pkts) udp2.send(new DatagramPacket(pkt, pkt.length, peer2[0]));
+                Thread.sleep(50);
+                short[] out = new short[240 * 2];
+                assert session.resampler().render(out, 240, baseCap + 85.0, 1.0f) : "Resampler corrupted by NaN/bad UDP";
+            } finally {
+                long t0 = System.nanoTime();
+                session.close();
+                long closeMs = (System.nanoTime() - t0) / 1_000_000L;
+                assert closeMs < 1000 : "UdpReceiverSession.close() blocked: " + closeMs + "ms";
+                if (ws2 != null) try { ws2.close(); } catch (IOException ignored) {}
+            }
+        }
     }
 }

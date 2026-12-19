@@ -26,16 +26,20 @@ public final class RoomService extends Service implements SyncServer.Platform {
     private volatile boolean disposed;
     private AudioManager audio;
     private WifiManager.MulticastLock multicast;
-    private PowerManager.WakeLock wake;
+    private PowerManager.WakeLock shareWake;
+    private PowerManager.WakeLock rxWake;
     private MediaProjection projection;
     private PlaybackCapture capture;
-    private NativeReceiver receiver;
+    private volatile NativeReceiver receiver;
     private boolean linked;
     private volatile boolean allowKeys;
     private int lastLevel = -1;
     private final Local binder = new Local();
 
     public final class Local extends Binder { RoomService get() { return RoomService.this; } }
+    @Override public syncwave.MusicStore musicStore() {
+        return new AndroidMusicStore(new File(getNoBackupFilesDir(),"music"));
+    }
     @Override public IBinder onBind(Intent intent) { return binder; }
 
     @Override public void onCreate() {
@@ -168,8 +172,11 @@ public final class RoomService extends Service implements SyncServer.Platform {
                     stopSharing();
                 }
             }));
-            wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"SyncWave:stream");
-            wake.acquire(4 * 60 * 60 * 1000L);
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm != null) {
+                shareWake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SyncWave:stream");
+                shareWake.acquire(4 * 60 * 60 * 1000L);
+            }
             linked = link;
             allowKeys = keys;
             lastLevel = currentVolume();
@@ -193,8 +200,8 @@ public final class RoomService extends Service implements SyncServer.Platform {
         MediaProjection p = projection;
         projection = null;
         if (p != null) try { p.stop(); } catch (RuntimeException ignored) {}
-        if (wake != null && wake.isHeld()) wake.release();
-        wake = null;
+        if (shareWake != null && shareWake.isHeld()) shareWake.release();
+        shareWake = null;
         if (server != null) server.live(false,false,0);
         if (!disposed) foreground(false);
     }
@@ -210,16 +217,30 @@ public final class RoomService extends Service implements SyncServer.Platform {
     synchronized void startNativeReceiver(String host, int port, String pinOrKey, boolean isPin,
                                           String name, double offsetMs, syncwave.UdpReceiverSession.Listener ui) {
         stopNativeReceiver();
-        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SyncWave:rx");
-        wake.acquire(4 * 60 * 60 * 1000L);
-        receiver = new NativeReceiver(host, port, pinOrKey, isPin, name, offsetMs, ui);
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm != null) {
+            rxWake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SyncWave:rx");
+            rxWake.acquire(4 * 60 * 60 * 1000L);
+        }
+        try {
+            receiver = new NativeReceiver(host, port, pinOrKey, isPin, name, offsetMs, ui,
+                () -> new Thread(this::stopNativeReceiver, "sw-rx-stop").start());
+        } catch (RuntimeException | Error e) {
+            if (rxWake != null && rxWake.isHeld()) rxWake.release();
+            rxWake = null;
+            throw e;
+        }
     }
 
     synchronized void stopNativeReceiver() {
         NativeReceiver r = receiver;
         receiver = null;
-        if (r != null) r.close();
-        if (capture == null && wake != null && wake.isHeld()) { wake.release(); wake = null; }
+        try {
+            if (r != null) r.close();
+        } finally {
+            if (rxWake != null && rxWake.isHeld()) rxWake.release();
+            rxWake = null;
+        }
     }
 
     boolean receiving() { return receiver != null; }

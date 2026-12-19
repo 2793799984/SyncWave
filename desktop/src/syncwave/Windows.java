@@ -12,8 +12,8 @@ import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 
 public final class Windows {
-    private static final Color BG = new Color(20, 23, 30), TEXT = new Color(248, 248, 250);
-    private static final Color ACCENT = new Color(255, 129, 95), DIM = new Color(168, 174, 190);
+    private static final Color BG = new Color(13, 13, 13), TEXT = new Color(248, 248, 250);
+    private static final Color ACCENT = new Color(245, 245, 245), DIM = new Color(175, 175, 175);
     private static WindowsReceiver activeReceiver;
     private static final Preferences settings = Preferences.userNodeForPackage(Windows.class);
     private static final Updates updates = new Updates(new File(System.getProperty("user.home"),".syncwave/updates"),false);
@@ -25,6 +25,10 @@ public final class Windows {
         int port = 8765;
         for (String arg : args) if (arg.startsWith("--port=")) port = Integer.parseInt(arg.substring(7));
         SyncServer.Platform platform = new SyncServer.Platform() {
+            public MusicStore musicStore() {
+                if (File.separatorChar=='/' || Arrays.asList(args).contains("--temporary-music")) return null;
+                return new WindowsMusicStore(new File(System.getProperty("user.home"),".syncwave/music"));
+            }
             public boolean android() { return false; }
             public InputStream asset(String path) { return Windows.class.getResourceAsStream("/web/" + path); }
             public File installer() {
@@ -68,7 +72,7 @@ public final class Windows {
         }
     }
 
-    private static final Color CARD = new Color(32,35,43), GREEN = new Color(119,223,183);
+    private static final Color CARD = new Color(24,24,24), GREEN = new Color(119,223,183);
     private static JDialog receiver;
 
     private static JPanel stack(boolean card) {
@@ -78,10 +82,10 @@ public final class Windows {
                 if (!card) return;
                 Graphics2D pen = (Graphics2D) g.create();
                 pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                pen.setPaint(new GradientPaint(0,0,new Color(53,41,46),getWidth(),getHeight(),CARD));
-                pen.fillRoundRect(0,0,getWidth(),getHeight(),32,32);
+                pen.setColor(CARD);
+                pen.fillRoundRect(0,0,getWidth(),getHeight(),12,12);
                 pen.setColor(new Color(255,255,255,20));
-                pen.drawRoundRect(0,0,getWidth()-1,getHeight()-1,32,32);
+                pen.drawRoundRect(0,0,getWidth()-1,getHeight()-1,12,12);
                 pen.dispose();
             }
         };
@@ -101,10 +105,10 @@ public final class Windows {
                 pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 Color bg = getBackground();
                 pen.setColor(!isEnabled() || getModel().isPressed() ? bg.darker() : getModel().isRollover() ? bg.brighter() : bg);
-                pen.fillRoundRect(0,0,getWidth(),getHeight(),22,22);
+                pen.fillRoundRect(0,0,getWidth(),getHeight(),10,10);
                 if (isFocusOwner()) {
                     pen.setColor(Color.WHITE);
-                    pen.drawRoundRect(2,2,getWidth()-5,getHeight()-5,20,20);
+                    pen.drawRoundRect(2,2,getWidth()-5,getHeight()-5,8,8);
                 }
                 pen.dispose();
                 super.paintComponent(g);
@@ -116,7 +120,7 @@ public final class Windows {
         b.setRolloverEnabled(true);
         b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         b.setFont(new Font("Microsoft YaHei UI",Font.BOLD,14));
-        b.setBackground(primary ? new Color(255,146,116) : new Color(47,51,62));
+        b.setBackground(primary ? ACCENT : new Color(44,44,44));
         b.setForeground(primary ? BG : TEXT);
         b.setBorder(new EmptyBorder(11,17,11,17));
         b.setMaximumSize(new Dimension(2000,46));
@@ -138,6 +142,7 @@ public final class Windows {
     static JPanel roomPanel(SyncServer room, JFrame frame) {
         JPanel p = stack(false);
         JLabel brand = label("SyncWave",23,TEXT,true);
+        brand.setFont(new Font(Font.MONOSPACED,Font.BOLD,23));
         URL icon = Windows.class.getResource("/web/icon.png");
         if (icon != null) {
             brand.setIcon(new ImageIcon(new ImageIcon(icon).getImage().getScaledInstance(36,36,Image.SCALE_SMOOTH)));
@@ -165,7 +170,7 @@ public final class Windows {
         });
         details.add(row(address,copy));
         gap(details,12);
-        JLabel code = label(room.pin(),25,new Color(255,176,147),true);
+        JLabel code = label(room.pin(),25,ACCENT,true);
         code.setFont(new Font(Font.MONOSPACED,Font.BOLD,25));
         details.add(row(label("六位房间码",14,TEXT,false),code));
         Runnable refresh = () -> {
@@ -239,18 +244,21 @@ public final class Windows {
         }
         Path shell=Paths.get(System.getenv("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe");
         ProcessBuilder builder=new ProcessBuilder(shell.toString(),"-NoProfile","-NonInteractive",
-            "-WindowStyle","Hidden","-Command",script);
+            "-InputFormat","None","-Command",script);
         builder.directory(archive.getParent().toFile());
         builder.environment().put("SW_APP_ROOT",root.toString());
         builder.environment().put("SW_ARCHIVE",archive.toString());
         builder.environment().put("SW_ARCHIVE_HASH",hash);
         builder.environment().put("SW_PARENT_PID",Long.toString(pid));
+        builder.redirectInput(ProcessBuilder.Redirect.from(
+            new File(System.getProperty("os.name").startsWith("Windows") ? "NUL" : "/dev/null")));
         builder.redirectErrorStream(true).redirectOutput(archive.resolveSibling("install.log").toFile());
         return builder.start();
     }
 
     private static void show(SyncServer room) {
         JFrame frame = new JFrame("SyncWave");
+        room.onCalibration(new WindowsSpeakerCheck(frame)::request);
         URL icon = Windows.class.getResource("/web/icon.png");
         if (icon != null) frame.setIconImage(new ImageIcon(icon).getImage());
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
@@ -287,7 +295,7 @@ public final class Windows {
         field.setBackground(CARD);
         field.setForeground(TEXT);
         field.setCaretColor(ACCENT);
-        field.setSelectionColor(new Color(119,62,52));
+        field.setSelectionColor(new Color(70,70,70));
         field.setSelectedTextColor(TEXT);
         field.setBorder(new EmptyBorder(11,14,11,14));
         field.getAccessibleContext().setAccessibleName(name);
@@ -349,9 +357,16 @@ public final class Windows {
         String key = null;
         int hash = host.indexOf('#');
         if (hash >= 0) { key = host.substring(hash + 1).replaceFirst("^key=", ""); host = host.substring(0, hash); }
-        host = host.replaceAll("/.*$", "");
+        host = host.replaceAll("/.*$", "").trim();
         int port = 8765, colon = host.lastIndexOf(':');
-        if (colon > 0) { try { port = Integer.parseInt(host.substring(colon + 1)); host = host.substring(0, colon); } catch (Exception ignored) {} }
+        if (colon >= 0 && host.indexOf(']') < colon) {
+            try { port = Integer.parseInt(host.substring(colon + 1)); } catch (NumberFormatException ignored) { port = -1; }
+            host = host.substring(0, colon).trim();
+        }
+        if (host.isEmpty() || port < 1 || port > 65535) {
+            status.setText("请输入有效的建房地址和端口（1-65535）");
+            return;
+        }
         prefs.put("rx.host", host + ":" + port); prefs.remove("rx.pin");
         try {
             activeReceiver = new WindowsReceiver(host, port, key != null && !key.isEmpty() ? key : pinVal,

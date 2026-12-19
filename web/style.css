@@ -209,6 +209,14 @@ select { font-size:15px; }
 .metrics > div { text-align:center; }
 .metrics b { display:block; font-size:15px; font-weight:590; margin-top:3px; }
 .metrics > div + div { border-left:1px solid var(--line); }
+.sync-mode { padding:13px 15px; border-radius:14px; background:var(--soft); }
+.sync-mode label { display:flex; align-items:center; justify-content:space-between; font-weight:600; }
+#sheet-body #sync-status { font-size:13px; line-height:1.5; margin:6px 0 0; }
+#auto-sync { appearance:none; width:40px; height:24px; border-radius:20px; background:#565966; padding:3px; }
+#auto-sync::before { content:""; display:block; background:white; border-radius:50%; width:18px; height:18px; }
+#auto-sync:checked { background:var(--accent); }
+#auto-sync:checked::before { transform:translateX(16px); }
+#auto-sync:disabled { opacity:.5; }
 .nudge { display:flex; align-items:center; gap:14px; margin-top:7px; }
 .nudge button { width:45px; height:38px; }
 #sheet-body .add-row { margin-top:16px; }

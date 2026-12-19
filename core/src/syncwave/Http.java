@@ -36,9 +36,13 @@ final class Http {
                 if (i <= 0 || headers.size() >= 70 || budget <= 0) throw new Bad(400, "请求头无效");
                 String k = h.substring(0, i).toLowerCase(Locale.ROOT);
                 if (!FIELD.matcher(k).matches()) throw new Bad(400, "请求头无效");
-                if (headers.put(k, h.substring(i + 1).trim()) != null &&
-                    (k.equals("host") || k.equals("content-length") || k.equals("origin") || k.equals("authorization")))
-                    throw new Bad(400, "重复请求头");
+                String val = h.substring(i + 1).trim();
+                String prev = headers.get(k);
+                if (prev != null) {
+                    if (k.equals("host") || k.equals("content-length") || k.equals("origin") || k.equals("authorization"))
+                        throw new Bad(400, "重复请求头");
+                    headers.put(k, prev + ", " + val);
+                } else headers.put(k, val);
             }
             if (headers.containsKey("transfer-encoding")) throw new Bad(400, "请指定内容长度");
             try { length = Long.parseLong(get("content-length", "0")); }
@@ -77,7 +81,12 @@ final class Http {
         for (int c; buf.length() < cap;) {
             c = in.read();
             if (c == -1) throw new EOFException();
-            if (c == '\r' && in.read() == '\n') return buf.toString();
+            if (c == '\r') {
+                int n = in.read();
+                if (n == -1) throw new EOFException();
+                if (n == '\n') return buf.toString();
+                throw new Bad(400, "请求行无效");
+            }
             if ((c < 32 && c != '\t') || c == 127) throw new Bad(400, "请求行无效");
             buf.append((char) c);
         }

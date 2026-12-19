@@ -37,41 +37,82 @@ final class SyncAudioEngine: @unchecked Sendable {
     private var trackFade: Float = 0
     private var smoothGain: Float = 0.65
 
-    private(set) var lastErrorMs = 0.0
-    private(set) var outputLatencyMs = 20.0
-    var acousticOffsetMs = 0.0
-    var jitterMs = 55.0
-    var gain: Float = 0.65
+    private var _lastErrorMs = 0.0
+    private var _outputLatencyMs = 20.0
+    private var _acousticOffsetMs = 0.0
+    private var _jitterMs = 55.0
+    private var _gain: Float = 0.65
+
+    var lastErrorMs: Double {
+        os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+        return _lastErrorMs
+    }
+    var outputLatencyMs: Double {
+        os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
+        return _outputLatencyMs
+    }
+    var acousticOffsetMs: Double {
+        get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return _acousticOffsetMs }
+        set { os_unfair_lock_lock(&lock); _acousticOffsetMs = newValue; os_unfair_lock_unlock(&lock) }
+    }
+    var jitterMs: Double {
+        get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return _jitterMs }
+        set { os_unfair_lock_lock(&lock); _jitterMs = newValue; os_unfair_lock_unlock(&lock) }
+    }
+    var gain: Float {
+        get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return _gain }
+        set { os_unfair_lock_lock(&lock); _gain = newValue; os_unfair_lock_unlock(&lock) }
+    }
     var onEngineStateChanged: ((Bool) -> Void)?
 
     private let clock: ClockFilter
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
+    private var shouldRun = false
+    private var observers: [NSObjectProtocol] = []
 
     var isRunning: Bool { engine.isRunning }
 
     init(clock: ClockFilter) {
         self.clock = clock
-        NotificationCenter.default.addObserver(
+        observers.append(NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.refreshLatency()
-        }
-        NotificationCenter.default.addObserver(
+        })
+        observers.append(NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let self else { return }
             let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if type == AVAudioSession.InterruptionType.began.rawValue {
                 self.onEngineStateChanged?(false)
-            } else if type == AVAudioSession.InterruptionType.ended.rawValue {
-                let ok = (try? self.start()) != nil
-                self.onEngineStateChanged?(ok && self.engine.isRunning)
+            } else if type == AVAudioSession.InterruptionType.ended.rawValue, self.shouldRun {
+                let opts = AVAudioSession.InterruptionOptions(
+                    rawValue: (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                )
+                if opts.contains(.shouldResume) {
+                    if (try? self.start()) == nil { self.onEngineStateChanged?(false) }
+                }
             }
-        }
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.shouldRun else { return }
+            self.refreshLatency()
+            if !self.engine.isRunning {
+                if (try? self.start()) == nil { self.onEngineStateChanged?(false) }
+            }
+        })
+    }
+
+    deinit {
+        for obs in observers { NotificationCenter.default.removeObserver(obs) }
     }
 
     func start() throws {
+        shouldRun = true
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default, options: [])
         try session.setPreferredSampleRate(Self.rate)
@@ -93,6 +134,7 @@ final class SyncAudioEngine: @unchecked Sendable {
     }
 
     func stop() {
+        shouldRun = false
         engine.stop()
         os_unfair_lock_lock(&lock)
         resetLocked()
@@ -174,7 +216,9 @@ final class SyncAudioEngine: @unchecked Sendable {
     func refreshLatency() {
         let s = AVAudioSession.sharedInstance()
         let lat = (s.outputLatency + s.ioBufferDuration) * 1000.0
-        if lat > 2.0 && lat < 300.0 { outputLatencyMs = lat }
+        if lat > 2.0 && lat < 300.0 {
+            os_unfair_lock_lock(&lock); _outputLatencyMs = lat; os_unfair_lock_unlock(&lock)
+        }
     }
 
     func triggerProbe(atRoomMs: Double, up: Bool) {
@@ -184,24 +228,25 @@ final class SyncAudioEngine: @unchecked Sendable {
     }
 
     func pushPcm16(captureMs: Double, targetDelayMs: Double, data: Data, offset: Int, frames: Int) {
-        guard frames > 0, frames <= 4800, data.count >= offset + frames * 4 else { return }
+        guard captureMs.isFinite, frames > 0, frames <= 4800, data.count >= offset + frames * 4 else { return }
         os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
-        let startIdx = prepareWriteLocked(captureMs: captureMs, targetDelayMs: targetDelayMs, frames: frames)
+        guard let startIdx = prepareWriteLocked(captureMs: captureMs, targetDelayMs: targetDelayMs, frames: frames) else { return }
         data.withUnsafeBytes { raw in
-            let base = raw.baseAddress!.advanced(by: offset).assumingMemoryBound(to: Int16.self)
             for i in 0..<frames {
                 let idx = Int((startIdx + Int64(i)) & Int64(Self.ringMask))
-                leftRing[idx] = Float(Int16(littleEndian: base[i * 2])) / 32768.0
-                rightRing[idx] = Float(Int16(littleEndian: base[i * 2 + 1])) / 32768.0
+                let l = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: offset + i * 4, as: Int16.self))
+                let r = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: offset + i * 4 + 2, as: Int16.self))
+                leftRing[idx] = Float(l) / 32768.0
+                rightRing[idx] = Float(r) / 32768.0
             }
         }
     }
 
     func pushFloats(captureMs: Double, targetDelayMs: Double, left: [Float], right: [Float]) {
         let frames = min(left.count, right.count)
-        guard frames > 0, frames <= 4800 else { return }
+        guard captureMs.isFinite, frames > 0, frames <= 4800 else { return }
         os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
-        let startIdx = prepareWriteLocked(captureMs: captureMs, targetDelayMs: targetDelayMs, frames: frames)
+        guard let startIdx = prepareWriteLocked(captureMs: captureMs, targetDelayMs: targetDelayMs, frames: frames) else { return }
         for i in 0..<frames {
             let idx = Int((startIdx + Int64(i)) & Int64(Self.ringMask))
             leftRing[idx] = left[i]; rightRing[idx] = right[i]
@@ -211,10 +256,11 @@ final class SyncAudioEngine: @unchecked Sendable {
     private func resetLocked() {
         for i in 0..<Self.ringSize { leftRing[i] = 0; rightRing[i] = 0 }
         hasOrigin = false; primed = false; maxWrittenIdx = .min
-        readPos = 0; integral = 0; lastErrorMs = 0; fadeLevel = 0
+        readPos = 0; integral = 0; _lastErrorMs = 0; fadeLevel = 0
     }
 
-    private func prepareWriteLocked(captureMs: Double, targetDelayMs: Double, frames: Int) -> Int64 {
+    private func prepareWriteLocked(captureMs: Double, targetDelayMs: Double, frames: Int) -> Int64? {
+        guard captureMs.isFinite else { return nil }
         let nowMs = ClockFilter.monotonicMs()
         if targetDelayMs.isFinite, targetDelayMs >= 30, targetDelayMs <= 400 {
             playDelayMs = hasOrigin ? playDelayMs * 0.9 + targetDelayMs * 0.1 : targetDelayMs
@@ -223,9 +269,15 @@ final class SyncAudioEngine: @unchecked Sendable {
             resetLocked(); originRoomMs = captureMs; hasOrigin = true; maxWrittenIdx = 0
         }
         lastPushMs = nowMs
-        var startIdx = Int64(((captureMs - originRoomMs) * (Self.rate / 1000.0)).rounded())
-        if startIdx - maxWrittenIdx > Int64(Self.ringSize / 2) || maxWrittenIdx - startIdx > Int64(Self.ringSize / 2) {
+        let rawIdx = ((captureMs - originRoomMs) * (Self.rate / 1000.0)).rounded()
+        guard rawIdx.isFinite else { return nil }
+        let halfRing = Double(Self.ringSize / 2)
+        var startIdx: Int64
+        if rawIdx < Double(maxWrittenIdx) - halfRing { return nil }
+        if abs(rawIdx - Double(maxWrittenIdx)) > halfRing {
             resetLocked(); originRoomMs = captureMs; hasOrigin = true; startIdx = 0; maxWrittenIdx = 0
+        } else {
+            startIdx = Int64(rawIdx)
         }
         if startIdx > maxWrittenIdx {
             let gap = min(startIdx - maxWrittenIdx, Int64(Self.ringSize))
@@ -244,12 +296,12 @@ final class SyncAudioEngine: @unchecked Sendable {
               let outR = abl[1].mData?.assumingMemoryBound(to: Float.self) else { return }
         let nowMs = ClockFilter.monotonicMs()
         let roomNow = clock.nowMs(nowMs)
-        let hwLat = outputLatencyMs
-        let rawSpeakerMs = roomNow + hwLat
-        let speakerRoomMs = rawSpeakerMs - acousticOffsetMs
-        let targetGain = gain
 
         os_unfair_lock_lock(&lock)
+        let hwLat = _outputLatencyMs
+        let rawSpeakerMs = roomNow + hwLat
+        let speakerRoomMs = rawSpeakerMs - _acousticOffsetMs
+        let targetGain = _gain
         let hasAudio: Bool
         if liveMode {
             hasAudio = renderLiveLocked(
@@ -297,7 +349,7 @@ final class SyncAudioEngine: @unchecked Sendable {
         targetGain: Float
     ) -> Bool {
         guard hasOrigin, (nowMs - lastPushMs) <= 350.0 else { return false }
-        let effectiveDelay = max(playDelayMs, jitterMs)
+        let effectiveDelay = max(playDelayMs, _jitterMs)
         let desiredIdx = (speakerRoomMs - originRoomMs - effectiveDelay) * (Self.rate / 1000.0)
         guard desiredIdx >= 0, desiredIdx <= Double(maxWrittenIdx - 2) else { return false }
 
@@ -308,7 +360,7 @@ final class SyncAudioEngine: @unchecked Sendable {
         let e = abs(errMs) < 0.4 ? 0.0 : errMs
         integral = max(-40.0, min(40.0, integral + e * (Double(frameCount) / Self.rate)))
         let rate = 1.0 + max(-0.003, min(0.003, e * 0.00030 + integral * 0.00004))
-        lastErrorMs = errMs
+        _lastErrorMs = errMs
         let stepFade: Float = 1.0 / 192.0
         for i in 0..<frameCount {
             smoothGain += (targetGain - smoothGain) * 0.015
@@ -345,6 +397,7 @@ final class SyncAudioEngine: @unchecked Sendable {
         }
         let samplesPerMs = Self.rate / 1000.0
         let desiredIdx = (trackPosMs + (speakerRoomMs - trackAtRoomMs)) * samplesPerMs
+        guard desiredIdx.isFinite else { return false }
         if desiredIdx + Double(frameCount) <= 0 || desiredIdx >= Double(total - 1) {
             return false
         }
@@ -359,7 +412,7 @@ final class SyncAudioEngine: @unchecked Sendable {
         let e = abs(errMs) < 0.8 ? 0.0 : errMs
         trackIntegral = max(-40.0, min(40.0, trackIntegral + e * (Double(frameCount) / Self.rate)))
         let rate = 1.0 + max(-0.004, min(0.004, e * 0.00028 + trackIntegral * 0.00003))
-        lastErrorMs = errMs
+        _lastErrorMs = errMs
         let stepFade: Float = 1.0 / 240.0
         for i in 0..<frameCount {
             smoothGain += (targetGain - smoothGain) * 0.015

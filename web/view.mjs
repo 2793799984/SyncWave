@@ -1,6 +1,15 @@
 import {cover, icon, qr} from './art.mjs';
 import {position} from './timing.mjs';
 export const $ = id => document.getElementById(id);
+// The iOS page keeps its native HTML controls. The bundled dashboard registers
+// shadcn renderers without importing React on iOS.
+export const widgets = {};
+export const sheetOpen = () => widgets.open ? widgets.open() : $('sheet').open;
+export const closeSheet = () => widgets.close ? widgets.close() : $('sheet').close();
+export const ask = (message,action) => {
+  if (widgets.confirm) widgets.confirm(message,action);
+  else if (confirm(message)) action();
+};
 export const text = (id, value) => { const n = $(id); if (n.textContent !== value) n.textContent = value; };
 const elem = (tag, cls='', value='') => {
   const n = document.createElement(tag);
@@ -9,7 +18,11 @@ const elem = (tag, cls='', value='') => {
   return n;
 };
 const glyph = name => { const i = elem('i'); icon(i,name); return i; };
-const buttonIcon = (id,name) => icon($(id).querySelector('i'), name);
+const buttonIcon = (id,name) => {
+  const target = $(id).querySelector('[data-playback-icon]');
+  if (target) target.dispatchEvent(new CustomEvent('playback-icon',{detail:name}));
+  else icon($(id).querySelector('i'),name);
+};
 const clockText = ms => {
   const n = Math.max(0,Math.floor(ms / 1000));
   return Math.floor(n/60) + ':' + String(n % 60).padStart(2,'0');
@@ -17,12 +30,14 @@ const clockText = ms => {
 const nameOf = track => track.name.replace(/\.(mp3|flac|wav|m4a|mp4|aac|opus|aiff|ogg)$/i,'');
 export const paintSlider = (el,value) => {
   if (value != null) el.value = value;
+  if (widgets.open) return el.dispatchEvent(new Event('sync-value'));
   const pct = 100 * (+el.value - +el.min) / (+el.max - +el.min || 1);
   el.style.setProperty('--pct', pct + '%');
 };
 let noticeTimeout;
 export function toast(message) {
   if (!message) return;
+  if (widgets.toast) return widgets.toast(message);
   const el = $('toast');
   clearTimeout(noticeTimeout);
   ($('sheet').open ? $('sheet') : document.body).append(el);
@@ -32,26 +47,32 @@ export function toast(message) {
 }
 
 export function gate(mode, title='', detail='') {
+  $('gate').dataset.mode = mode;
   $('gate').hidden = mode === 'ready';
   $('app').hidden = mode !== 'ready';
   $('main').hidden = $('footer').hidden = mode !== 'ready';
   if (mode === 'ready') return;
-  $('sheet').close();
+  closeSheet();
   text('gate-title',title);
   text('gate-text',detail);
   $('pair').hidden = mode !== 'pair';
-  $('enter').hidden = mode !== 'enter';
+  $('enter').hidden = mode !== 'enter' && mode !== 'host';
   $('re-pair').hidden = $('recover').hidden = mode !== 'lost';
 }
 
 export function show(name) {
+  let title;
   for (const node of document.querySelectorAll('[data-sheet]')) {
     node.hidden = node.dataset.sheet !== name;
-    if (!node.hidden) text('sheet-title',node.dataset.title);
+    if (!node.hidden) title = node.dataset.title;
   }
-  if (!$('sheet').open) $('sheet').showModal();
+  if (widgets.show) widgets.show(title);
+  else {
+    text('sheet-title',title);
+    if (!$('sheet').open) $('sheet').showModal();
+  }
   $('sheet-body').scrollTop = 0;
-  $('close').focus({preventScroll:true});
+  $('close')?.focus({preventScroll:true});
 }
 
 export function buildInvite(info, install=false) {
@@ -65,11 +86,13 @@ export function buildInvite(info, install=false) {
   $('tab-apk').setAttribute('aria-pressed',String(install));
   $('pin-box').hidden = install;
   text('copy-title', install ? '复制下载链接' : '复制邀请链接');
-  text('qr-detail',install ? '让一加与电脑连接同一个 Wi-Fi，扫码下载安卓版。安装后即可用手机建房。' :
-    '两台设备连同一个 Wi-Fi，用系统相机扫码加入。iPhone 请在 Safari 打开。');
-  text('qr-note', install ? '安装包由这台电脑通过局域网提供，请仅在受信任的网络中下载。下载完成后可以关闭 Windows 房间。' :
-    '也可在另一台设备打开上面的地址，输入房间码。请只把链接和房间码交给信任的人。');
+  $('qr').setAttribute('aria-label',install ? '安卓版下载二维码' : '房间邀请二维码');
+  text('qr-detail',install ? '连接同一 Wi-Fi，用手机扫码下载。\n安装后即可用手机建房。' :
+    '连接同一 Wi-Fi，用相机扫码加入。\niPhone 请用 Safari 打开。');
+  text('qr-note', install ? '仅在可信网络中从这台电脑下载。' :
+    '仅向信任的人分享邀请链接和房间码。');
   text('room-code',info.pin);
+  $('qr-detail').hidden = $('qr-note').hidden = !info.urls.length;
   $('address-box').hidden = $('qr').hidden = !info.urls.length;
   $('no-wifi').hidden = !!info.urls.length;
   if (info.urls.length) qr($('qr'),select.value + (install ? info.installer : '#' + info.key));
@@ -122,6 +145,15 @@ export function draw(state, info, player, handlers) {
   $('mini-play').setAttribute('aria-label',live ? '播放或暂停音源' : $('play').getAttribute('aria-label'));
   buttonIcon('mini-play', live ? 'headphones' : pending ? 'loading' : playing ? 'pause' : 'play');
   const repeat = {one:'单曲循环', list:'列表循环', stop:'顺序播放'}[state.repeat];
+  if (widgets.probes) {
+    text('stat-devices',String(devices.length));
+    const ready = devices.filter(d => d.unlocked && (live || d.ready) && !d.error).length;
+    text('stat-ready',ready + ' 台已就绪');
+    text('stat-songs',String(queue.length));
+    text('stat-mode',live ? '实时转播' : repeat);
+    const synced = player.online && player.clock.locked;
+    text('stat-clock',!player.online ? '正在重连' : synced ? '时钟已同步' : '正在对时');
+  }
   $('repeat').title = repeat;
   $('repeat').setAttribute('aria-label',repeat);
   buttonIcon('repeat',state.repeat === 'list' ? 'repeat' : state.repeat);
@@ -143,28 +175,36 @@ export function draw(state, info, player, handlers) {
   text('device-count',String(devices.length));
   $('pair-phone').hidden = devices.length > 1;
   text('foot-status',info.owner ? '建房设备 · 同一 Wi-Fi' : '局域网播放 · 请保持前台');
-  $('members').replaceChildren(...devices.map(device => {
+  const members = devices.map(device => {
     const local = info.id === device.id;
-    const item = elem('li','member' + (local ? ' self' : ''));
-    const image = elem('div','member-icon');
-    image.append(glyph(/windows|mac|pc|电脑|linux/i.test(device.name) ? 'pc' : 'phone'));
-    const desc = elem('div','description');
+    const pc = /windows|mac|pc|电脑|linux/i.test(device.name);
     const extra = [local ? '本机' : '', device.owner ? '房主' : '', device.udp ? 'UDP 原生' : '',
       device.rtt ? device.rtt + ' ms 往返' : ''].filter(Boolean);
-    desc.append(elem('b','',device.name),elem('small','',extra.join(' · ') || '局域网设备'));
+    const detail = extra.join(' · ') || '局域网设备';
     const active = device.unlocked && (live || device.ready);
-    const tag = elem('span', active ? 'tag' : 'tag wait', !device.unlocked ? '未启用' :
+    const status = !device.unlocked ? '未启用' :
       live ? device.owner ? '音源' : (device.udp ? 'UDP同步' : '接收中') : device.error ? '解码失败' :
-        !device.ready ? '缓冲中' : playing ? '播放中' : '已就绪');
+        !device.ready ? '缓冲中' : playing ? '播放中' : '已就绪';
+    if (widgets.members) return {id:device.id,local,pc,name:device.name,extra:detail,status};
+    const item = elem('li','member' + (local ? ' self' : ''));
+    const image = elem('div','member-icon');
+    image.append(glyph(pc ? 'pc' : 'phone'));
+    const desc = elem('div','description');
+    desc.append(elem('b','',device.name),elem('small','',detail));
+    const tag = elem('span',active ? 'tag' : 'tag wait',status);
     item.append(image,desc,tag);
     return item;
-  }));
+  });
+  if (widgets.members) widgets.members(members);
+  else $('members').replaceChildren(...members);
   const key = track.id + ':' + queue.map(t=>t.id).join(',') + ':' + live;
   if (key !== queueKey) {
     queueKey = key;
     text('queue-count',String(queue.length));
-    $('songs').replaceChildren(...queue.map((t,i) => {
+    const songs = queue.map((t,i) => {
       const selected = t.id === track.id && !live;
+      const extra = t.source + ' · ' + (t.size / 1048576).toFixed(1) + ' MB';
+      if (widgets.songs) return {track:t,number:i+1,selected,name:nameOf(t),extra};
       const item = elem('li','song' + (selected ? ' selected' : ''));
       const btn = elem('button','plain');
       btn.disabled = live;
@@ -173,7 +213,7 @@ export function draw(state, info, player, handlers) {
       const num = elem('span','track-number', selected ? '' : String(i+1).padStart(2,'0'));
       if (selected) num.append(glyph('wave'));
       const desc = elem('div','description');
-      desc.append(elem('b','',nameOf(t)),elem('small','',t.source + ' · ' + (t.size / 1048576).toFixed(1) + ' MB'));
+      desc.append(elem('b','',nameOf(t)),elem('small','',extra));
       btn.append(num,desc);
       const remove = elem('button','plain circle secondary');
       remove.setAttribute('aria-label','移除 ' + t.name);
@@ -181,7 +221,9 @@ export function draw(state, info, player, handlers) {
       remove.onclick = () => handlers.remove(t);
       item.append(btn,remove);
       return item;
-    }));
+    });
+    if (widgets.songs) widgets.songs(songs,handlers,live);
+    else $('songs').replaceChildren(...songs);
   }
   $('empty').hidden = !!queue.length || !!suggestion;
   $('request').hidden = !suggestion;
@@ -197,8 +239,10 @@ export function draw(state, info, player, handlers) {
     $('relay').hidden = !localAndroid || live;
     $('open-link').hidden = info.android && !info.owner;
   }
-  $('jitter-box').hidden = info.owner;
-  $('automatic').hidden = !localAndroid;
+  $('jitter-box').hidden = info.owner || !live;
+  $('automatic').hidden = !localAndroid && !info.desktopCalibration;
+  $('auto-sync').disabled = live;
+  if ($('sync-switch')) $('sync-switch').disabled = live;
   $('calibrate').disabled = live;
   $('tick').disabled = live;
   $('demo').disabled = live;
@@ -224,12 +268,20 @@ export function draw(state, info, player, handlers) {
 
 export function updateClock(state, player, seeking) {
   if (!state) return;
+  widgets.probes?.(player.online ? player.clock.samples : []);
   const time = position(state,player.clock.now());
   if (!seeking) paintSlider($('seek'),time);
   text('elapsed',clockText(seeking ? +$('seek').value : time));
-  if ($('sheet').open) {
+  if (sheetOpen()) {
+    const tracking = player.voice && !player.voice.ended && player.drift.length >= 3;
+    text('sync-status', state.live ? '实时转播使用单独的缓冲设置。' :
+      !player.autoSync ? '仅在起播和跳转时对齐，播放中不自动纠偏。' :
+      !player.online || !player.unlocked || !player.clock.locked ? '等待开启声音并同步时钟。' :
+      !tracking ? '播放时持续跟踪输出延迟，自动纠正偏差。' :
+      player.voice.speed !== 1 ? '正在微调播放速度，缩小进度偏差。' :
+      '正在跟随房间进度，自动补偿输出延迟。');
     text('ping-stat', player.clock.locked ? Math.round(player.clock.rtt) + ' ms' : '—');
     text('output-stat', player.unlocked ? Math.round(player.latency) + ' ms' : '—');
-    text('drift-stat', player.voice && !state.live ? Math.round(player.measured) + ' ms' : '—');
+    text('drift-stat', tracking && !state.live ? Math.round(player.measured) + ' ms' : '—');
   }
 }

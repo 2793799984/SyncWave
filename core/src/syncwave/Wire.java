@@ -133,10 +133,18 @@ final class Wire implements Room.Peer, Closeable {
 
     private void writeFrames(OutputStream output) {
         DataOutputStream out = new DataOutputStream(output);
+        long lastPingAt = System.nanoTime();
         try {
             while (!closed) {
                 Frame f = nextFrame();
-                if (f == null) f = new Frame(9, new byte[0]);
+                if (closed) break;
+                long nowNs = System.nanoTime();
+                if (f == null) { f = new Frame(9, new byte[0]); lastPingAt = nowNs; }
+                else if (nowNs - lastPingAt >= 9_000_000_000L) {
+                    lastPingAt = nowNs;
+                    out.writeByte(128 | 9);
+                    out.writeByte(0);
+                }
                 byte[] payload = f.pongId >= 0
                     ? utf8(obj("type", "pong", "id", f.pongId, "s1", f.s1, "s2", now()).toString())
                     : f.bytes;

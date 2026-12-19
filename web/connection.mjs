@@ -31,6 +31,11 @@ export class Connection {
     else this.sample();
   }
 
+  reconnect() {
+    this.retries = 0;
+    this.connect();
+  }
+
   connect() {
     if (!this.key) { this.events.pair(); return; }
     this.stop();
@@ -43,7 +48,9 @@ export class Connection {
     ws.onmessage = e => {
       if (gen !== this.generation) return;
       if (e.data instanceof ArrayBuffer) { this.events.packet(e.data); return; }
-      const data = JSON.parse(e.data);
+      let data;
+      try { data = JSON.parse(e.data); } catch { return; }
+      if (!data || typeof data !== 'object') return;
       if (data.type === 'welcome') {
         clearTimeout(timeout);
         this.everReady = this.connected = true;
@@ -135,7 +142,7 @@ export class Connection {
 
   async request(path, options = {}) {
     const result = await fetch(path, {...options, headers:{'Authorization':'Bearer ' + this.key}});
-    if (!result.ok) throw new Error(await result.text());
+    if (!result.ok) throw Object.assign(new Error(await result.text()),{status:result.status});
     return result;
   }
 
@@ -148,8 +155,11 @@ export class Connection {
       xhr.setRequestHeader('Authorization','Bearer ' + this.key);
       xhr.setRequestHeader('X-Track-Name',encodeURIComponent(file.name.slice(0,180)));
       xhr.upload.onprogress = e => { if (e.lengthComputable) progress(Math.round(e.loaded/e.total*100)); };
-      xhr.onload = () => xhr.status === 200 ? resolve(JSON.parse(xhr.responseText)) :
-        reject(new Error(xhr.responseText || '上传失败，请重试'));
+      xhr.onload = () => {
+        if (xhr.status !== 200) return reject(new Error(xhr.responseText || '上传失败，请重试'));
+        try { resolve(JSON.parse(xhr.responseText)); }
+        catch { reject(new Error('服务器响应异常，请重试')); }
+      };
       xhr.onerror = xhr.ontimeout = () => reject(new Error('网络中断，请检查房间连接'));
       xhr.send(file);
     });

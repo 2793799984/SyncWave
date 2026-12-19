@@ -7,6 +7,7 @@ import {
   realpathSync, rmSync, writeFileSync, statSync
 } from 'node:fs';
 import { resolveJars } from './deps.mjs';
+import { buildDashboard } from './dashboard.mjs';
 import { icons } from './icon.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,7 +24,7 @@ const reset = p => {
   if (!p.startsWith(build + sep) || realpathSync(build) !== build) throw new Error('Unsafe output path');
   if (existsSync(p)) {
     if (!realpathSync(p).startsWith(build + sep)) throw new Error('Refusing to follow a link');
-    rmSync(p,{recursive:true,force:true});
+    rmSync(p,{recursive:true,force:true,maxRetries:6,retryDelay:100});
   }
   return mkdir(p);
 };
@@ -47,6 +48,7 @@ final class ReleaseInfo {
 }`);
 const web = join(stage,'web');
 cpSync('web',web,{recursive:true});
+await buildDashboard(web,run);
 copyFileSync('node_modules/qrcode-generator/dist/qrcode.mjs',join(web,'qrcode.mjs'));
 icons(stage);
 copyFileSync(join(stage,'icon.png'),join(web,'icon.png'));

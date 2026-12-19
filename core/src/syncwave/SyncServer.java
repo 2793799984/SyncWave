@@ -10,6 +10,7 @@ import java.nio.ByteOrder;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 import static syncwave.Util.*;
 import static syncwave.Http.*;
@@ -23,6 +24,7 @@ public final class SyncServer implements Closeable, Room.Hooks {
         default void volume(int percent) {}
         default boolean mediaAllowed() { return false; }
         default void mediaButton(String action) {}
+        default MusicStore musicStore() { return null; }
         default File installer() { return null; }
     }
 
@@ -38,6 +40,7 @@ public final class SyncServer implements Closeable, Room.Hooks {
     private final ScheduledExecutorService timer = Executors.newScheduledThreadPool(2, threads("sw-clock"));
     private final Semaphore uploads = new Semaphore(3);
     private final Room room = new Room(this);
+    private volatile BiConsumer<Room, Room.Peer> calibration;
     private final MediaFetch fetch;
     private final MusicLibrary library;
     private final Dlna dlna;
@@ -55,7 +58,7 @@ public final class SyncServer implements Closeable, Room.Hooks {
         folder = new File(cacheDir, "room-" + token(10));
         if (!folder.mkdirs()) throw new IOException("无法创建临时音乐目录");
         fetch = new MediaFetch(folder, room);
-        library = new MusicLibrary(fetch,room);
+        library = new MusicLibrary(fetch,room,platform.musicStore());
         dlna = new Dlna(room, fetch, this, platform);
         UdpSync udpTemp = null;
         try {
@@ -115,6 +118,11 @@ public final class SyncServer implements Closeable, Room.Hooks {
     public void liveStatus(String status) { room.liveStatus(status); }
     public void sourceChanged(int percent) { room.sourceChanged(percent); }
     public void notice(String message) { room.notice(message); }
+    void onCalibration(BiConsumer<Room, Room.Peer> handler) { calibration = handler; }
+    @Override public void requestCalibration(Room.Peer owner) {
+        if (calibration != null) calibration.accept(room, owner);
+        else Room.Hooks.super.requestCalibration(owner);
+    }
     public String beginProbe() { return room.beginProbe(); }
     public String nextProbe() { return room.nextProbe(); }
     public void finishProbe(String id, Integer remoteDelay) { room.finishProbe(id, remoteDelay); }
@@ -174,6 +182,7 @@ public final class SyncServer implements Closeable, Room.Hooks {
                     websocket = true;
                     Wire wire = new Wire(s, room, owner);
                     wire.run(in, out, obj("type", "welcome", "id", wire.id(), "owner", owner, "android", android(),
+                        "desktopCalibration", owner && calibration != null,
                         "urls", new JSONArray(urls()), "key", key, "pin", pin, "now", now(), "udpPort", udpPort(),
                         "installer", owner && platform.installer()!=null ? apk.substring(1) : ""));
                 } else if (same(apk,req.path) && platform.installer()!=null) {
@@ -188,7 +197,8 @@ public final class SyncServer implements Closeable, Room.Hooks {
                     dlna.http(req, out, s.getInetAddress(), s.getLocalAddress());
                 } else if (req.path.equals("/pair")) {
                     req.require("POST");
-                    if (!req.get("content-type").equals("application/json")) throw new Bad(400, "请求无效");
+                    String ct = req.get("content-type").split(";", 2)[0].trim();
+                    if (!ct.equalsIgnoreCase("application/json")) throw new Bad(400, "请求无效");
                     pair(req.body(32).trim());
                     json(out, obj("key", key));
                 } else if (req.path.startsWith("/api/")) {
@@ -223,6 +233,7 @@ public final class SyncServer implements Closeable, Room.Hooks {
             lastAttempt = now();
             throw new Bad(403, "房间码不正确");
         }
+        failures = 0;
     }
 
     private void api(Request req, OutputStream out) throws Exception {
@@ -269,13 +280,13 @@ public final class SyncServer implements Closeable, Room.Hooks {
     private void asset(Request req, OutputStream out) throws IOException {
         req.require("GET");
         String path = req.path.equals("/") ? "index.html" : req.path.substring(1);
-        if (!path.matches("[a-z0-9-]+\\.(html|mjs|js|css|svg|png)")) throw new Bad(404, "无此页面");
+        if (!path.matches("[a-z0-9-]+\\.(html|mjs|js|css|svg|png|woff)")) throw new Bad(404, "无此页面");
         try (InputStream in = platform.asset(path); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
             if (in == null) throw new Bad(404, "无此页面");
             copy(in, bytes, 2 * 1024 * 1024);
             String mime = path.endsWith(".html") ? "text/html; charset=utf-8" :
                 path.endsWith(".css") ? "text/css; charset=utf-8" : path.endsWith(".svg") ? "image/svg+xml" :
-                path.endsWith(".png") ? "image/png" : "text/javascript; charset=utf-8";
+                path.endsWith(".woff") ? "font/woff" : path.endsWith(".png") ? "image/png" : "text/javascript; charset=utf-8";
             answer(out, 200, mime, bytes.toByteArray());
         } catch (FileNotFoundException e) { throw new Bad(404, "无此页面"); }
     }

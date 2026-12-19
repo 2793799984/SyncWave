@@ -148,9 +148,14 @@ extension SyncClient {
                 self.reportedReadyId = ""
                 self.prepareTrackIfNeeded()
             } catch is CancellationError {
+                if let self, self.loadingTrackId == trackId { self.loadingTrackId = "" }
                 return
             } catch {
-                guard let self, self.roomState?.track.id == trackId else { return }
+                guard let self, !Task.isCancelled, (error as? URLError)?.code != .cancelled else {
+                    if let self, self.loadingTrackId == trackId { self.loadingTrackId = "" }
+                    return
+                }
+                guard self.roomState?.track.id == trackId else { return }
                 let msg = error.localizedDescription.isEmpty ? "音频加载失败" : error.localizedDescription
                 self.loadingTrackId = ""
                 self.trackProblem = msg

@@ -31,6 +31,8 @@ public final class Updates {
         platform=android?ANDROID:WINDOWS;
     }
 
+    OkHttpClient client() { return client; }
+
     public static final class Package {
         public final File file;
         public final String version,sha256;
@@ -126,5 +128,10 @@ public final class Updates {
         }).start();
     }
 
-    public void close() { closed=true; client.dispatcher().cancelAll(); }
+    public void close() {
+        closed=true;
+        client.dispatcher().cancelAll();
+        client.dispatcher().executorService().shutdown();
+        client.connectionPool().evictAll();
+    }
 }

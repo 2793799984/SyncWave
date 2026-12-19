@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 export async function launch(jar = 'build/jars/syncwave.jar', args = ['--local','--port=0']) {
   const bin = process.env.JAVA_HOME ? join(process.env.JAVA_HOME,'bin',process.platform === 'win32' ? 'java.exe':'java') : 'java';
   if (!existsSync(jar)) throw new Error('Build the server jar first.');
-  const child = spawn(bin,['-jar', resolve(jar), '--headless', ...args], {windowsHide:true});
+  const child = spawn(bin,['-jar', resolve(jar), '--headless', '--temporary-music', ...args], {windowsHide:true});
   child.stderr.pipe(process.stderr);
   const url = await new Promise((resolve,reject) => {
     let line = '';

@@ -17,12 +17,20 @@ final class MediaFetch implements Closeable {
     private final Room room;
     private final Semaphore slots = new Semaphore(2);
     private final Set<Call> calls = Collections.synchronizedSet(new HashSet<>());
+    private final OkHttpClient baseClient = new OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+        .connectTimeout(7, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS).connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build();
     private volatile boolean closed;
 
     MediaFetch(File folder, Room room) {
         this.folder = folder;
         this.room = room;
     }
+
+    OkHttpClient client() { return baseClient; }
+    int activeCalls() { return calls.size(); }
+    int availableSlots() { return slots.availablePermits(); }
 
     static boolean allowed(InetAddress addr, InetAddress sender) {
         if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isAnyLocalAddress()
@@ -57,7 +65,7 @@ final class MediaFetch implements Closeable {
             HttpUrl u = validate(uri, sender);
             // Validate the actual addresses passed to the socket, including every redirect.
             final String allowedHost = sender == null ? "" : sender.getHostAddress();
-            OkHttpClient client = new OkHttpClient.Builder()
+            OkHttpClient client = baseClient.newBuilder()
                 .dns(host -> {
                     List<InetAddress> addresses = new ArrayList<>();
                     for (InetAddress a : InetAddress.getAllByName(host)) {
@@ -66,41 +74,41 @@ final class MediaFetch implements Closeable {
                     if (addresses.isEmpty()) throw new UnknownHostException("不支持该地址");
                     return addresses;
                 })
-                .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
-                .retryOnConnectionFailure(platform!=null).connectTimeout(7, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS)
-                .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS)).build();
+                .retryOnConnectionFailure(platform!=null).build();
             for (int i = 0; i <= 4; i++) {
                 if (closed) throw new Failed("房间已关闭");
                 Request request = new Request.Builder().url(u).header("Accept", "audio/*,application/octet-stream;q=0.9")
                     .header("Accept-Encoding", "identity").build();
                 Call call = client.newCall(request);
                 calls.add(call);
-                try (Response response = call.execute()) {
-                    if (response.isRedirect()) {
-                        String location = response.header("Location");
-                        HttpUrl next = location == null ? null : u.resolve(location);
-                        if (next == null || (u.isHttps() && !next.isHttps())) throw new Failed("重定向无效");
-                        u = validate(next.toString(), sender);
-                        continue;
+                try {
+                    if (closed) throw new Failed("房间已关闭");
+                    try (Response response = call.execute()) {
+                        if (response.isRedirect()) {
+                            String location = response.header("Location");
+                            HttpUrl next = location == null ? null : u.resolve(location);
+                            if (next == null || (u.isHttps() && !next.isHttps())) throw new Failed("重定向无效");
+                            u = validate(next.toString(), sender);
+                            continue;
+                        }
+                        ResponseBody body = response.body();
+                        if (!response.isSuccessful() || body == null) throw new Failed("音源未提供可播放的文件");
+                        if (body.contentLength() > Track.MAX_SIZE) throw new Failed("单曲最大 64 MB");
+                        String mime = response.header("Content-Type", "").toLowerCase(Locale.ROOT);
+                        if (mime.contains("html") || mime.startsWith("text/") || mime.contains("json"))
+                            throw new Failed("这是普通网页，请使用歌曲分享或可直接播放的音频文件");
+                        file = File.createTempFile("sw-", ".media", folder);
+                        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(file))) {
+                            copy(body.byteStream(), out, Track.MAX_SIZE);
+                        }
+                        if (!Track.audio(file)) throw new Failed("没有收到受支持的音频，可能含加密或为流媒体列表");
+                        String label = clean(name, 120);
+                        if (label.isEmpty()) label = clean(u.pathSegments().get(u.pathSize() - 1), 120);
+                        Track track = new Track(token(9), label.isEmpty() ? "网络音频" : label,
+                            platform!=null ? platform : sender == null ? "音频直链" : "DLNA 投放", file, 0, sender == null ? "" : uri);
+                        file = null;
+                        return track;
                     }
-                    ResponseBody body = response.body();
-                    if (!response.isSuccessful() || body == null) throw new Failed("音源未提供可播放的文件");
-                    if (body.contentLength() > Track.MAX_SIZE) throw new Failed("单曲最大 64 MB");
-                    String mime = response.header("Content-Type", "").toLowerCase(Locale.ROOT);
-                    if (mime.contains("html") || mime.startsWith("text/") || mime.contains("json"))
-                        throw new Failed("这是普通网页，请使用歌曲分享或可直接播放的音频文件");
-                    file = File.createTempFile("sw-", ".media", folder);
-                    try (OutputStream out = new BufferedOutputStream(new FileOutputStream(file))) {
-                        copy(body.byteStream(), out, Track.MAX_SIZE);
-                    }
-                    if (!Track.audio(file)) throw new Failed("没有收到受支持的音频，可能含加密或为流媒体列表");
-                    String label = clean(name, 120);
-                    if (label.isEmpty()) label = clean(u.pathSegments().get(u.pathSize() - 1), 120);
-                    Track track = new Track(token(9), label.isEmpty() ? "网络音频" : label,
-                        platform!=null ? platform : sender == null ? "音频直链" : "DLNA 投放", file, 0, sender == null ? "" : uri);
-                    file = null;
-                    return track;
                 } finally { calls.remove(call); }
             }
             throw new Failed("重定向过多");
@@ -113,5 +121,7 @@ final class MediaFetch implements Closeable {
     @Override public void close() {
         closed = true;
         synchronized (calls) { for (Call call : calls) call.cancel(); }
+        baseClient.dispatcher().executorService().shutdown();
+        baseClient.connectionPool().evictAll();
     }
 }

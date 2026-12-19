@@ -8,7 +8,7 @@ import java.util.*;
 import static syncwave.Util.*;
 import static syncwave.Http.Bad;
 
-/** Room-local login. Only api.qishui.com can see the cookies, never the CDN or LAN. */
+/** Host login. Only api.qishui.com can see the cookies, never the CDN or LAN. */
 final class SodaAccount {
     private static final String ORIGIN = "https://api.qishui.com";
     private static final String PASSPORT = "?passport_jssdk_version=2.4.13&passport_jssdk_type=normal"
@@ -21,6 +21,14 @@ final class SodaAccount {
     private int confirmations;
 
     SodaAccount(OkHttpClient client) { this.client = client; }
+
+    private MusicStore store;
+
+    void restore(MusicStore store) {
+        this.store = store;
+        active.putAll(store.load(true));
+        if (!connected()) active.clear();
+    }
 
     private void cancel() {
         token = "";
@@ -49,11 +57,13 @@ final class SodaAccount {
         if (header.length()>0) builder.header("Cookie",header.toString());
         if (body!=null) builder.post(body);
         try (Response r = client.newCall(builder.build()).execute()) {
-            for (Cookie c : Cookie.parseAll(url,r.headers())) {
+            List<Cookie> changes = Cookie.parseAll(url,r.headers());
+            for (Cookie c : changes) {
                 if (c.value().isEmpty() || c.expiresAt()<=System.currentTimeMillis()) cookies.remove(c.name());
                 else cookies.put(c.name(),c);
             }
-            if (r.code()==401 && !login) throw expired();
+            if (!login && (r.code()==401 || !connected())) throw expired();
+            if (!login && store!=null && !changes.isEmpty()) store.save(true,active.values());
             if (!r.isSuccessful() || r.body()==null) throw new Bad(422,"汽水音乐暂时无法响应，请稍后重试");
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             copy(r.body().byteStream(),bytes,12*1024*1024);
@@ -72,7 +82,8 @@ final class SodaAccount {
         catch (IOException e) { throw new Bad(422,"连接汽水音乐失败，请检查网络"); }
     }
 
-    private Bad expired() {
+    private Bad expired() throws Bad {
+        if (store!=null) store.save(true,Collections.emptyList());
         active.clear();
         return new Bad(401,"汽水登录已失效，请重新扫码");
     }
@@ -110,6 +121,7 @@ final class SodaAccount {
         if (state.equals("confirmed") || state.equals("3")) {
             Cookie session = pending.get("sessionid");
             if (session!=null && session.matches(HttpUrl.get(ORIGIN+"/luna/pc/me/playlist"))) {
+                if (store!=null) store.save(true,pending.values());
                 active.clear();
                 active.putAll(pending);
                 cancel();

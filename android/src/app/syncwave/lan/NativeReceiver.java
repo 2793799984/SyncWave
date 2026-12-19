@@ -11,6 +11,8 @@ import syncwave.*;
  */
 final class NativeReceiver implements Closeable {
     private static final int RATE = SyncResampler.RATE, BLOCK = 240; // 5ms stereo block
+    private final UdpReceiverSession.Listener ui;
+    private final Runnable onStop;
     private final UdpReceiverSession session;
     private final AudioTrack track;
     private volatile boolean running;
@@ -19,7 +21,9 @@ final class NativeReceiver implements Closeable {
     private Thread thread;
 
     NativeReceiver(String host, int port, String pinOrKey, boolean isPin, String name,
-                   double savedOffsetMs, UdpReceiverSession.Listener ui) {
+                   double savedOffsetMs, UdpReceiverSession.Listener ui, Runnable onStop) {
+        this.ui = ui;
+        this.onStop = onStop;
         AudioFormat fmt = new AudioFormat.Builder()
             .setSampleRate(RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
@@ -31,6 +35,10 @@ final class NativeReceiver implements Closeable {
             .setAudioAttributes(attrs).setAudioFormat(fmt).setBufferSizeInBytes(bufBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
+        if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+            track.release();
+            throw new IllegalStateException("AudioTrack unavailable");
+        }
         UdpReceiverSession.Listener wrapped = new UdpReceiverSession.Listener() {
             @Override public void onState(String s, boolean c, double rtt, double drift, double delay) {
                 ui.onState(s, c, rtt, drift, delay);
@@ -44,10 +52,18 @@ final class NativeReceiver implements Closeable {
         };
         session = new UdpReceiverSession(host, port, name, wrapped);
         session.setAcousticOffsetMs(savedOffsetMs);
-        running = true;
-        track.play();
-        thread = new Thread(this::renderLoop, "sw-android-rx");
-        thread.start();
+        try {
+            running = true;
+            track.play();
+            thread = new Thread(this::renderLoop, "sw-android-rx");
+            thread.start();
+        } catch (RuntimeException | Error e) {
+            running = false;
+            try { track.stop(); } catch (RuntimeException ignored) {}
+            track.release();
+            session.close();
+            throw e;
+        }
         if (isPin) session.startWithPin(pinOrKey); else session.startWithKey(pinOrKey);
     }
 
@@ -59,22 +75,40 @@ final class NativeReceiver implements Closeable {
         AudioTimestamp ts = new AudioTimestamp();
         long writtenFrames = 0;
         double smoothLatency = 25.0;
-        while (running) {
-            if (track.getTimestamp(ts)) {
-                long queued = writtenFrames - ts.framePosition;
-                double ageMs = (System.nanoTime() - ts.nanoTime) / 1_000_000.0;
-                double est = queued / 48.0 - ageMs;
-                if (est > 2.0 && est < 250.0) {
-                    smoothLatency = smoothLatency * 0.92 + est * 0.08;
-                    session.setOutputLatencyMs(smoothLatency);
+        try {
+            while (running) {
+                if (track.getTimestamp(ts)) {
+                    long queued = writtenFrames - ts.framePosition;
+                    double ageMs = (System.nanoTime() - ts.nanoTime) / 1_000_000.0;
+                    double est = queued / 48.0 - ageMs;
+                    if (est > 2.0 && est < 250.0) {
+                        smoothLatency = smoothLatency * 0.92 + est * 0.08;
+                        session.setOutputLatencyMs(smoothLatency);
+                    }
                 }
+                double roomNow = session.clock().nowMs();
+                double speakerRoomMs = roomNow + smoothLatency - session.acousticOffsetMs();
+                session.resampler().render(pcm, BLOCK, speakerRoomMs, session.gain());
+                mixProbe(pcm, roomNow + smoothLatency);
+                int wrote = track.write(pcm, 0, pcm.length, AudioTrack.WRITE_BLOCKING);
+                if (wrote < 0) {
+                    if (running) {
+                        running = false;
+                        ui.onError("音频输出中断，请重试");
+                        if (onStop != null) onStop.run();
+                    }
+                    break;
+                }
+                if (wrote > 0) writtenFrames += wrote / 2;
             }
-            double roomNow = session.clock().nowMs();
-            double speakerRoomMs = roomNow + smoothLatency - session.acousticOffsetMs();
-            session.resampler().render(pcm, BLOCK, speakerRoomMs, session.gain());
-            mixProbe(pcm, roomNow + smoothLatency);
-            int wrote = track.write(pcm, 0, pcm.length, AudioTrack.WRITE_BLOCKING);
-            if (wrote > 0) writtenFrames += wrote / 2;
+        } catch (RuntimeException e) {
+            if (running) {
+                running = false;
+                ui.onError("音频输出中断，请重试");
+                if (onStop != null) onStop.run();
+            }
+        } finally {
+            try { track.release(); } catch (RuntimeException ignored) {}
         }
     }
 
@@ -102,7 +136,10 @@ final class NativeReceiver implements Closeable {
     @Override public void close() {
         running = false;
         session.close();
-        try { track.stop(); } catch (RuntimeException ignored) {}
-        track.release();
+        try { track.pause(); track.flush(); track.stop(); } catch (RuntimeException ignored) {}
+        Thread t = thread;
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
     }
 }

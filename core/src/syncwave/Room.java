@@ -29,6 +29,7 @@ final class Room {
         default boolean mediaAllowed() { return false; }
         default void mediaButton(String action) {}
         default double udpLiveDelayMs() { return 65.0; }
+        default void requestCalibration(Peer owner) { error(owner, "请在建房设备上校准"); }
     }
 
     static final class Member {
@@ -36,6 +37,11 @@ final class Room {
         double latency, rtt, errorMs, delay;
         boolean unlocked, udp;
         double statusAt;
+        void timing(JSONObject m) {
+            latency = limit(m.optDouble("latency", latency), 0, 600);
+            rtt = limit(m.optDouble("rtt", rtt), 0, 2000);
+            delay = limit(m.optDouble("delay", delay), -250, 250);
+        }
         JSONObject json(Peer peer, String current) {
             return obj("id", peer.id(), "name", name, "owner", peer.owner(), "unlocked", unlocked,
                 "udp", udp, "delay", Math.round(delay),
@@ -60,6 +66,7 @@ final class Room {
     private final Deque<Peer> probeQueue = new ArrayDeque<>();
     private double probeDeadline;
     private double smoothLiveDelay = 75.0;
+    private double lastDelayAt = Double.NaN;
 
     Room(Hooks hooks) { this.hooks = hooks; }
 
@@ -126,10 +133,8 @@ final class Room {
             case "status":
                 if (now() - who.statusAt < 300 && who.statusAt != 0) return;
                 who.statusAt = now();
-                who.latency = limit(m.optDouble("latency", 0), 0, 600);
-                who.rtt = limit(m.optDouble("rtt", 0), 0, 2000);
+                who.timing(m);
                 who.errorMs = limit(m.optDouble("drift", 0), -500, 500);
-                who.delay = limit(m.optDouble("delay", who.delay), -250, 250);
                 who.udp = m.optBoolean("udp", who.udp);
                 who.unlocked = m.optBoolean("unlocked", false);
                 dirty = true;
@@ -142,11 +147,18 @@ final class Room {
                     who.ready = "";
                     if (who.error.isEmpty()) who.error = "时长不支持";
                 } else {
+                    // Initial status can predate audio unlock or be rate-limited.
+                    who.timing(m);
                     if (current.duration == 0) current.duration = ms;
                     who.ready = current.id;
                 }
                 tryStart(now());
                 break;
+            case "calibrate":
+                if (!peer.owner() || !who.unlocked || live || hooks.android()) {
+                    error(peer, "请在建房设备上开启声音后校准");
+                } else hooks.requestCalibration(peer);
+                return;
             case "volume":
                 setVolume((int) limit(m.optDouble("value", volume), 0, 100), m.optBoolean("mute", false));
                 break;
@@ -246,18 +258,22 @@ final class Room {
 
     private double lead() {
         double ms = 115;
+        int players = 0;
         for (Member m : members.values()) {
             if (m.unlocked && m.ready.equals(current.id)) {
+                players++;
                 double negDelay = Math.max(0, -m.delay);
-                ms = Math.max(ms, 65 + m.latency + negDelay + Math.min(140, m.rtt * 1.2));
+                ms = Math.max(ms, 85 + m.latency + negDelay + Math.min(140, m.rtt * 1.2));
             }
         }
-        return Math.min(ms, 800);
+        // Leave a mobile browser time for a Wi-Fi wakeup and an audio callback.
+        return Math.min(Math.max(ms, players > 1 ? 200 : 115), 1050);
     }
 
     /** Authoritative room-wide live playout delay so every receiver aligns to the exact same instant. */
     synchronized double liveDelayMs() {
-        double need = Math.max(65.0, hooks.udpLiveDelayMs());
+        double udpDelay = hooks.udpLiveDelayMs();
+        double need = Double.isFinite(udpDelay) ? Math.max(65.0, udpDelay) : 65.0;
         for (Map.Entry<Peer, Member> e : members.entrySet()) {
             if (e.getKey().owner()) continue;
             Member m = e.getValue();
@@ -268,7 +284,15 @@ final class Room {
             if (target > need) need = target;
         }
         need = Math.min(350.0, Math.max(65.0, Math.ceil(need)));
-        smoothLiveDelay = need > smoothLiveDelay ? need : smoothLiveDelay * 0.96 + need * 0.04;
+        double t = now();
+        double dt = Double.isNaN(lastDelayAt) ? 0.0 : Math.max(0.0, t - lastDelayAt);
+        lastDelayAt = t;
+        if (need >= smoothLiveDelay) {
+            smoothLiveDelay = need;
+        } else if (dt > 0.0) {
+            double alpha = 1.0 - Math.exp(-dt / 450.0);
+            smoothLiveDelay += (need - smoothLiveDelay) * alpha;
+        }
         return smoothLiveDelay;
     }
 
@@ -391,31 +415,45 @@ final class Room {
     }
 
     synchronized void pcm(byte[] frame) {
-        if (live) for (Peer p : members.keySet()) if (!p.owner()) p.pcm(frame);
+        if (!live) return;
+        for (Map.Entry<Peer, Member> e : members.entrySet()) {
+            Peer p = e.getKey();
+            if (!p.owner() && !e.getValue().udp) p.pcm(frame);
+        }
     }
 
     synchronized boolean live() { return live; }
-    synchronized String beginProbe() { return beginProbe(false); }
+    synchronized String beginProbe() { return beginProbe(null); }
 
-    // Called only by the native Android Activity after explicit microphone consent.
-    synchronized String beginProbe(boolean receiversOnly) {
-        if (closed || !hooks.android() || probeId != null || live || members.size() < 2 || muted || volume < 10)
+    // Native callers start capture only after explicit microphone consent.
+    synchronized String beginProbe(Peer desktop) {
+        if (closed || probeId != null || live || members.size() < 2 || muted || volume < 10)
             return null;
+        if (!hooks.android() && (desktop == null || !desktop.owner())) return null;
         Peer owner = null;
+        boolean relayOnly = false;
         List<Peer> guests = new ArrayList<>();
         for (Map.Entry<Peer, Member> e : members.entrySet()) {
-            if (!e.getValue().unlocked) continue;
-            if (e.getKey().owner()) owner = e.getKey(); else guests.add(e.getKey());
+            Member m = e.getValue();
+            if (!m.unlocked) continue;
+            if (e.getKey().owner()) {
+                if (desktop == null || desktop == e.getKey()) owner = e.getKey();
+            } else {
+                // Native iOS also uses UDP for clock sync while playing decoded songs.
+                boolean receiver = m.udp && !m.ready.equals(current.id);
+                if (desktop != null && receiver) continue;
+                relayOnly |= receiver;
+                guests.add(e.getKey());
+            }
         }
         probeQueue.clear();
-        if (receiversOnly || guests.size() >= 2) {
-            if (guests.size() < 2) return null;
+        if (desktop == null && (relayOnly || owner == null) && guests.size() >= 2) {
             reference = guests.get(0);
             for (int i = 1; i < guests.size(); i++) probeQueue.addLast(guests.get(i));
         } else {
-            if (owner == null || guests.size() != 1) return null;
+            if (owner == null || guests.isEmpty()) return null;
             reference = owner;
-            probeQueue.addLast(guests.get(0));
+            probeQueue.addAll(guests);
         }
         atPause(now());
         broadcast();
@@ -426,6 +464,8 @@ final class Room {
         if (closed || probeId != null || reference == null || !members.containsKey(reference)) return null;
         return launchNextProbe();
     }
+
+    synchronized boolean probing(String id) { return !closed && id != null && id.equals(probeId); }
 
     private String launchNextProbe() {
         while (!probeQueue.isEmpty()) {

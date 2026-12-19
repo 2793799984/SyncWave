@@ -117,6 +117,49 @@ try{
   console.log('Paired and decoded');
   await screenshot(b,'phone');
   await screenshot(a,'desktop');
+  assert.equal(await a.locator('#main > div > [data-slot="card"]').count(),4);
+  assert.equal(await b.locator('[data-slot="sidebar-wrapper"]').count(),0,'Keep iOS on its existing UI');
+  await ui(a,'stat-devices','2');
+  await a.waitForFunction(()=>document.querySelectorAll('.recharts-bar-rectangle').length>=5);
+  assert(await a.evaluate(async()=>{
+    await document.fonts.ready;
+    return ['Geist','Noto Sans SC UI'].every(name=>[...document.fonts].some(
+      face=>face.family.replaceAll('"','')===name && face.status==='loaded'));
+  }),'Bundled dashboard fonts must load');
+  const positions=await a.locator('[data-sidebar=menu-button] > svg').evaluateAll(icons=>
+    icons.map(icon=>icon.getBoundingClientRect().left));
+  assert(positions.length>=4 && Math.max(...positions)-Math.min(...positions)<1,'Sidebar icons must align');
+  const capacity=()=>a.locator('[data-capacity]').evaluate(el=>Number(el.dataset.capacity));
+  const initialCapacity=await capacity();
+  assert(initialCapacity>15 && initialCapacity<=30);
+  const tool=label=>a.locator('[data-sidebar=menu-button]').filter({hasText:label});
+  const save=async(label,file)=>{
+    const [download]=await Promise.all([a.waitForEvent('download'),tool(label).click()]);
+    assert.equal(download.suggestedFilename(),file);
+    assert.equal(await download.failure(),null);
+  };
+  await save('导出网络记录','SyncWave-网络.csv');
+  await tool('专注播放').click();
+  assert(!await a.locator('#library').isVisible());
+  await a.click('#show-queue');
+  await a.waitForSelector('#library');
+  await a.click('#share');
+  await a.click('#tab-direct');
+  await ui(a,'submit-link','加入播放队列');
+  await a.click('#tab-share');
+  await ui(a,'submit-link','发送到房间');
+  await a.keyboard.press('Escape');
+  await a.waitForSelector('[data-slot=dialog-content]',{state:'hidden'});
+  const volume=a.getByRole('slider',{name:'同步音量'});
+  const initial=Number(await volume.getAttribute('aria-valuenow'));
+  await volume.press('ArrowRight');
+  await ui(b,'percent',(initial+1)+'%');
+  await volume.press('ArrowLeft');
+  await ui(b,'percent',initial+'%');
+  await a.click('[data-slot="sidebar-trigger"]');
+  await a.waitForSelector('[data-slot="sidebar"][data-state="collapsed"]',{state:'attached'});
+  await a.click('[data-slot="sidebar-trigger"]');
+  await a.waitForSelector('[data-slot="sidebar"][data-state="expanded"]',{state:'attached'});
   await b.setViewportSize({width:375,height:667});
   await b.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
   await b.waitForSelector('#compact:visible');
@@ -129,6 +172,27 @@ try{
   await a.click('#quick-cast');
   await a.waitForSelector('#source-add:visible');
   await a.click('#close');
+  await a.locator('#adjust').evaluate(el=>el.click());
+  const auto=a.getByRole('switch',{name:'自动调节出声时间'});
+  await auto.waitFor();
+  assert.equal(await auto.getAttribute('aria-checked'),'true');
+  await auto.click();
+  await a.waitForFunction(()=>localStorage.getItem('sw.autoSync')==='false');
+  await a.click('#later');
+  await ui(a,'delay-val','+1 ms');
+  await a.click('#close');
+  await a.locator('#adjust').evaluate(el=>el.click());
+  await a.waitForSelector('#sync-switch[data-state=unchecked]');
+  await a.click('#reset');
+  await a.waitForSelector('#sync-switch[data-state=checked]');
+  await ui(a,'delay-val','0 ms');
+  await a.click('#close');
+  await b.click('#adjust');
+  assert(await b.isChecked('#auto-sync'));
+  await b.uncheck('#auto-sync');
+  assert.equal(await b.evaluate(()=>localStorage.getItem('sw.autoSync')),'false');
+  await b.check('#auto-sync');
+  await b.click('#close');
   await b.click('#play');
   await Promise.all(both.map(p=>ui(p,'playing-status','同步播放中')));
   await sleep(1150);
@@ -139,7 +203,7 @@ try{
   assert(voices.every(v=>v.duration===32));
   const delta = Math.abs(voices[0].epoch - voices[1].epoch);
   console.log('Estimated start difference in ms (clock model only, not acoustic)',delta.toFixed(2));
-  assert(delta<160,'Check scheduling latency');
+  assert(delta < (choice.every(engine=>engine==='chromium') ? 30 : 160),'Check scheduling latency');
   await slider(b,'level',32);
   await Promise.all(both.map(p=>ui(p,'percent','32%')));
   await sleep(350);
@@ -167,6 +231,7 @@ try{
   await Promise.all(both.map(p=>ui(p,'playing-status','同步播放中')));
   await sleep(650);
   for (const p of both) assert(await audio(p)>.001,'Uploaded file silent');
+  await save('保存歌单','SyncWave-歌单.txt');
   await a.click('#next');
   await b.waitForFunction(()=>document.querySelector('#track-title')?.textContent.includes('<track>'));
   for (const p of both) assert(await checkWidth(p),'Long title overflow');
@@ -197,6 +262,21 @@ try{
   console.log('Rejoined playing at',resumed.offset.toFixed(3),'seconds');
   await a.click('#play');
   await ui(b,'playing-status','已暂停');
+  await a.click('#play');
+  await Promise.all(both.map(p=>ui(p,'playing-status','同步播放中')));
+  await sleep(180);
+  const beforeRapid=(await voice(b)).when;
+  await a.click('#play');
+  await ui(a,'playing-status','已暂停');
+  await slider(a,'seek',6000);
+  await a.click('#play');
+  await Promise.all(both.map(p=>ui(p,'playing-status','同步播放中')));
+  await Promise.all(both.map(p=>p.waitForFunction(()=>window.starts.at(-1)?.offset>=5.95)));
+  await sleep(450);
+  assert((await voice(b)).when>beforeRapid,'Rapid pause->seek->play did not start new voice');
+  for (const p of both) assert(await audio(p)>.001,'Silent after rapid pause->seek->play');
+  await a.click('#play');
+  await ui(b,'playing-status','已暂停');
   await b.click('#adjust');
   await screenshot(b,'settings');
   await b.click('#close');
@@ -206,6 +286,30 @@ try{
   for(const width of [320,360,390,412,440,768]) {
     await b.setViewportSize({width,height:Math.round(width*2.05)});
     assert(await checkWidth(b),'Layout overflow at width '+width);
+  }
+  for(const [width,height] of [[320,568],[360,740],[412,900],[768,900],[850,680],[1024,768],[1365,620],[1920,1080]]) {
+    await a.setViewportSize({width,height});
+    await sleep(250);
+    assert(await checkWidth(a),'Dashboard overflow at width '+width);
+    assert(await a.evaluate(()=>document.documentElement.scrollHeight===innerHeight && document.body.scrollHeight===innerHeight));
+    if(width<850 || height<680) {
+      await a.click('#show-queue');
+      await a.waitForSelector('#library');
+      await a.click('#network');
+      await a.waitForSelector('#devices');
+      await a.getByRole('tab',{name:'网络'}).click();
+      await a.waitForSelector('#history');
+      await a.getByRole('tab',{name:'播放'}).click();
+    } else {
+      assert.equal(await a.locator('.room-grid > [data-slot=card]:visible').count(),4);
+      if(width===850) assert.equal(await capacity(),15);
+      if(width===1920) assert(await capacity()>initialCapacity && await capacity()<=30);
+    }
+    if(width===412) {
+      await a.click('[data-slot="sidebar-trigger"]');
+      await tool('专注播放').click();
+      await a.click('#main header button:has-text("返回概览")');
+    }
   }
   assert.deepEqual(errors,[]);
   console.log('PASS browser playback and responsive UI',choice);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {WebSocket} from 'ws';
@@ -29,6 +30,10 @@ test('authenticated room, upload, playback barrier, seek, controls, reconnect, c
   const music=(secret,body)=>fetch(base+'/api/music',{method:'POST',headers:{Authorization:'Bearer '+secret},body:JSON.stringify(body)});
   const owner=host.url.hash.slice(1);
   assert.equal((await music(key,{source:'cloud',op:'lists'})).status,403);
+  assert.equal((await music(key,{source:'cloud',op:'session'})).status,403);
+  assert.equal((await music(key,{source:'cloud',op:'enqueue',id:'1'})).status,403);
+  assert.deepEqual(await (await music(owner,{source:'cloud',op:'session'})).json(),{connected:false});
+  assert.equal((await music(owner,{source:'cloud',op:'enqueue',id:'bad'})).status,400);
   assert.equal((await music(owner,{source:'cloud',op:'play',id:'1&url=bad'})).status,400);
   assert.equal((await music(owner,{source:'soda',op:'lists'})).status,400);
   assert.equal((await music(owner,{op:'resolve',text:'https://music.163.com.evil.example/song?id=1'})).status,400);
@@ -99,6 +104,10 @@ test('authenticated room, upload, playback barrier, seek, controls, reconnect, c
   await assert.rejects(c.request(path),/404/);
   a.send('remove',{id:next.id});
   await c.where(s=>s.queue.length===0 && s.track.id==='demo' && s.mode==='paused','back to demo');
+  for(let i=0;i<9;i++) assert.equal((await pair('wrong')).status,403);
+  assert.equal((await pair(a.info.pin)).status,200);
+  for(let i=0;i<9;i++) assert.equal((await pair('wrong')).status,403);
+  assert.equal((await pair(a.info.pin)).status,200);
   for(let i=0;i<10;i++) await pair('wrong');
   assert.equal((await pair(a.info.pin)).status,429);
 });
@@ -111,4 +120,20 @@ test('WebSocket rejects a wrong token and cross-site origin',async t=>{
     const [error]=await once(socket,'error');
     assert.match(error.message,/403/);
   }
+});
+
+test('HTTP line reader rejects bare CR with 400 and closes cleanly on CR+EOF',async t=>{
+  const host=await launch('build/test-jars/syncwave.jar');
+  t.after(()=>host.close());
+  const raw=(payload,halfClose=false)=>new Promise((resolve,reject)=>{
+    const s=net.connect(Number(host.url.port),host.url.hostname);
+    let data='';
+    s.setEncoding('utf8');
+    s.on('data',c=>{data+=c;});
+    s.on('error',reject);
+    s.on('end',()=>resolve(data));
+    s.on('connect',()=>{ if (halfClose) s.end(payload); else s.write(payload); });
+  });
+  assert.match(await raw('GET / HTTP/1.1\rHost: localhost\r\n\r\n'),/^HTTP\/1\.1 400 /);
+  assert.equal(await raw('GET / HTTP/1.1\r',true),'');
 });
