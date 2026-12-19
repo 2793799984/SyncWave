@@ -142,6 +142,9 @@ aside .panel { padding:21px 25px; }
 .description small, .metrics small { color:var(--dim); font-weight:430; font-size:12px; }
 .member .tag { flex:none; font-size:12px; color:var(--green); display:flex; align-items:center; gap:6px; }
 .member .tag.wait { color:#e6ba84; }
+.member.silent { opacity:.72; }
+.member.silent .tag { color:var(--dim); }
+.member-toggle { width:34px; height:34px; flex:none; }
 .tag::before { content:""; width:5px; height:5px; border-radius:50%; background:currentColor; }
 .link-row { width:100%; background:none; justify-content:flex-start; color:#b6b9c7; font-size:13px; font-weight:480; padding:0 2px; border-top:1px solid var(--line); border-radius:0; margin:7px 0 -6px; }
 .link-row i:last-child { margin-left:auto; }

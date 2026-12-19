@@ -137,3 +137,23 @@ test('HTTP line reader rejects bare CR with 400 and closes cleanly on CR+EOF',as
   assert.match(await raw('GET / HTTP/1.1\rHost: localhost\r\n\r\n'),/^HTTP\/1\.1 400 /);
   assert.equal(await raw('GET / HTTP/1.1\r',true),'');
 });
+
+test('host can disable local playback while guest devices play in sync',async t=>{
+  const host=await launch('build/test-jars/syncwave.jar');
+  t.after(()=>host.close());
+  const pc=await peer(host.url,'Windows 电脑');
+  t.after(()=>pc.close());
+  const url=new URL(host.url.origin+'/#'+pc.info.key);
+  const phone1=await peer(url,'iPhone 1');
+  const phone2=await peer(url,'iPhone 2');
+  t.after(()=>{phone1.close(); phone2.close();});
+  pc.send('playback',{id:pc.info.id,enabled:false});
+  await phone1.where(s=>s.devices.find(d=>d.id===pc.info.id)?.playback===false,'host playback disabled');
+  await ready(phone1);
+  await ready(phone2);
+  pc.send('play');
+  await phone1.where(s=>s.mode==='playing','phones play without host ready');
+  assert.equal(phone1.state.at,phone2.state.at);
+  pc.send('playback',{id:pc.info.id,enabled:true});
+  await pc.where(s=>s.devices.find(d=>d.id===pc.info.id)?.playback===true,'host playback re-enabled');
+});

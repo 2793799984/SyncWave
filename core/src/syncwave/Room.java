@@ -35,7 +35,7 @@ final class Room {
     static final class Member {
         String name = "新设备", ready = "", error = "";
         double latency, rtt, errorMs, delay;
-        boolean unlocked, udp;
+        boolean unlocked, udp, playback = true, admin;
         double statusAt;
         void timing(JSONObject m) {
             latency = limit(m.optDouble("latency", latency), 0, 600);
@@ -43,8 +43,8 @@ final class Room {
             delay = limit(m.optDouble("delay", delay), -250, 250);
         }
         JSONObject json(Peer peer, String current) {
-            return obj("id", peer.id(), "name", name, "owner", peer.owner(), "unlocked", unlocked,
-                "udp", udp, "delay", Math.round(delay),
+            return obj("id", peer.id(), "name", name, "owner", peer.owner(), "admin", peer.owner() || admin,
+                "unlocked", unlocked, "udp", udp, "playback", playback, "delay", Math.round(delay),
                 "latency", Math.round(latency), "rtt", Math.round(rtt), "drift", Math.round(errorMs),
                 "ready", ready.equals(current), "error", error);
         }
@@ -58,7 +58,7 @@ final class Room {
     private String mode = "paused", repeat = "list";
     private int volume = 58, revision;
     private double at, pos, volumeAt, deadline, lastStats, lastMediaKey;
-    private boolean muted, live, linkVolume, dirty, closed;
+    private boolean muted, live, linkVolume, dirty, closed, defaultAdmin;
     private SharedLink suggestion;
     private String liveStatus = "";
     private String probeId;
@@ -72,7 +72,9 @@ final class Room {
 
     synchronized boolean attach(Peer peer, JSONObject welcome) {
         if (members.size() >= 12 || closed) return false;
-        members.put(peer, new Member());
+        Member m = new Member();
+        m.admin = peer.owner() || defaultAdmin;
+        members.put(peer, m);
         peer.send(welcome);
         broadcast();
         return true;
@@ -89,6 +91,21 @@ final class Room {
     synchronized boolean paired(InetAddress a) {
         for (Peer peer : members.keySet()) if (a.equals(peer.address())) return true;
         return false;
+    }
+
+    synchronized boolean isAdmin(String peerId, InetAddress a) {
+        if (peerId == null || peerId.isEmpty() || a == null) return false;
+        for (Map.Entry<Peer, Member> e : members.entrySet()) {
+            Peer p = e.getKey();
+            if (peerId.equals(p.id()) && a.equals(p.address())) return p.owner() || e.getValue().admin;
+        }
+        return false;
+    }
+
+    synchronized void defaultAdmin(boolean enabled) {
+        if (defaultAdmin == enabled) return;
+        defaultAdmin = enabled;
+        broadcast();
     }
 
     synchronized Track find(String id) {
@@ -128,7 +145,25 @@ final class Room {
                 who.name = clean(m.optString("name", "设备"), 30);
                 if (who.name.isEmpty()) who.name = "设备";
                 who.unlocked = m.optBoolean("unlocked", false);
+                if (m.has("playback")) {
+                    who.playback = m.optBoolean("playback", who.playback);
+                    if (!who.playback) { who.ready = ""; who.error = ""; }
+                }
                 tryStart(now());
+                break;
+            case "playback": {
+                String targetId = m.optString("id", peer.id());
+                if (!peer.owner() && !who.admin && !targetId.equals(peer.id())) {
+                    error(peer, "仅房主可控制其他设备的播放开关");
+                    return;
+                }
+                setPlayback(targetId, m.optBoolean("enabled", true));
+                break;
+            }
+            case "permission":
+                if (!peer.owner()) { error(peer, "仅建房设备可管理成员权限"); return; }
+                if (m.has("defaultAdmin")) defaultAdmin = m.optBoolean("defaultAdmin", defaultAdmin);
+                if (m.has("id")) setAdmin(m.optString("id", ""), m.optBoolean("admin", false));
                 break;
             case "status":
                 if (now() - who.statusAt < 300 && who.statusAt != 0) return;
@@ -140,7 +175,7 @@ final class Room {
                 dirty = true;
                 return;
             case "ready":
-                if (!current.id.equals(m.optString("id", ""))) return;
+                if (!who.playback || !current.id.equals(m.optString("id", ""))) return;
                 double ms = m.optDouble("ms", 0);
                 who.error = clean(m.optString("error", ""), 80);
                 if (!who.error.isEmpty() || !Double.isFinite(ms) || ms < 100 || ms > 1800000) {
@@ -155,7 +190,7 @@ final class Room {
                 tryStart(now());
                 break;
             case "calibrate":
-                if (!peer.owner() || !who.unlocked || live || hooks.android()) {
+                if (!peer.owner() || !who.unlocked || !who.playback || live || hooks.android()) {
                     error(peer, "请在建房设备上开启声音后校准");
                 } else hooks.requestCalibration(peer);
                 return;
@@ -179,7 +214,7 @@ final class Room {
                 suggestion = null;
                 break;
             case "cast":
-                if (!peer.owner()) { error(peer, "请在建房设备上开启投放"); return; }
+                if (!peer.owner() && !who.admin) { error(peer, "需要房主权限才能开启投放，请在建房设备授权"); return; }
                 hooks.changeCasting(m.optBoolean("enabled", false), peer);
                 return;
             case "repeat":
@@ -235,19 +270,40 @@ final class Room {
         tryStart(now());
     }
 
+    private void setAdmin(String id, boolean enabled) {
+        for (Map.Entry<Peer, Member> e : members.entrySet()) {
+            Peer p = e.getKey();
+            if (!p.id().equals(id) || p.owner()) continue;
+            e.getValue().admin = enabled;
+            return;
+        }
+    }
+
+    private void setPlayback(String id, boolean enabled) {
+        for (Map.Entry<Peer, Member> e : members.entrySet()) {
+            if (!e.getKey().id().equals(id)) continue;
+            Member target = e.getValue();
+            if (target.playback == enabled) return;
+            target.playback = enabled;
+            if (!enabled) { target.ready = ""; target.error = ""; }
+            tryStart(now());
+            return;
+        }
+    }
+
     // Wait for active listeners, never block the room indefinitely on a sleeping tab.
     private boolean tryStart(double time) {
         if (!mode.equals("loading")) return false;
         int ready = 0, missing = 0;
         for (Member p : members.values()) {
-            if (!p.unlocked) continue;
+            if (!p.unlocked || !p.playback) continue;
             if (p.ready.equals(current.id)) ready++;
             else if (p.error.isEmpty()) missing++;
         }
         if (time < deadline && (missing > 0 || ready == 0)) return false;
         if (ready == 0 || current.duration <= 0) {
             mode = "paused";
-            for (Peer p : members.keySet()) error(p, "没有设备准备好，请启用声音并检查音频格式");
+            for (Peer p : members.keySet()) error(p, "没有可播放的设备，请至少开启一台设备的播放并启用声音");
         } else {
             mode = "playing";
             at = time + lead();
@@ -260,7 +316,7 @@ final class Room {
         double ms = 115;
         int players = 0;
         for (Member m : members.values()) {
-            if (m.unlocked && m.ready.equals(current.id)) {
+            if (m.unlocked && m.playback && m.ready.equals(current.id)) {
                 players++;
                 double negDelay = Math.max(0, -m.delay);
                 ms = Math.max(ms, 85 + m.latency + negDelay + Math.min(140, m.rtt * 1.2));
@@ -277,7 +333,7 @@ final class Room {
         for (Map.Entry<Peer, Member> e : members.entrySet()) {
             if (e.getKey().owner()) continue;
             Member m = e.getValue();
-            if (!m.unlocked) continue;
+            if (!m.unlocked || !m.playback) continue;
             double negDelay = Math.max(0.0, -m.delay);
             double margin = m.udp ? 24.0 : 38.0;
             double target = m.latency + Math.min(90.0, m.rtt * 0.5) + margin + negDelay;
@@ -361,6 +417,7 @@ final class Room {
             "level", volume, "muted", muted, "levelAt", volumeAt, "live", live, "liveStatus", liveStatus,
             "liveDelay", Math.round(liveDelayMs()),
             "linkVolume", linkVolume, "canControl",live && hooks.mediaAllowed(),"cast", hooks.casting(),
+            "defaultAdmin", defaultAdmin,
             "suggestion", suggestion == null ? JSONObject.NULL : suggestion.json());
     }
 
@@ -418,7 +475,7 @@ final class Room {
         if (!live) return;
         for (Map.Entry<Peer, Member> e : members.entrySet()) {
             Peer p = e.getKey();
-            if (!p.owner() && !e.getValue().udp) p.pcm(frame);
+            if (!p.owner() && e.getValue().playback && !e.getValue().udp) p.pcm(frame);
         }
     }
 
@@ -435,7 +492,7 @@ final class Room {
         List<Peer> guests = new ArrayList<>();
         for (Map.Entry<Peer, Member> e : members.entrySet()) {
             Member m = e.getValue();
-            if (!m.unlocked) continue;
+            if (!m.unlocked || !m.playback) continue;
             if (e.getKey().owner()) {
                 if (desktop == null || desktop == e.getKey()) owner = e.getKey();
             } else {

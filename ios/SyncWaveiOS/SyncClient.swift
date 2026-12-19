@@ -94,6 +94,15 @@ final class SyncClient: ObservableObject {
     @Published var lowBandwidth: Bool = UserDefaults.standard.bool(forKey: "sw.lowbw") {
         didSet { UserDefaults.standard.set(lowBandwidth, forKey: "sw.lowbw") }
     }
+    @Published var playbackEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "sw.playback") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "sw.playback")
+    }() {
+        didSet {
+            UserDefaults.standard.set(playbackEnabled, forKey: "sw.playback")
+            updateGain()
+        }
+    }
 
     let clock: ClockFilter
     let audio: SyncAudioEngine
@@ -477,7 +486,7 @@ extension SyncClient {
     }
 
     func handleWsBinary(_ data: Data) {
-        guard let state = roomState, state.live, audioUnlocked, clock.locked,
+        guard let state = roomState, state.live, audioUnlocked, playbackEnabled, clock.locked,
               data.count > 16, (data.count - 16) % 4 == 0 else { return }
         let nowMs = ClockFilter.monotonicMs()
         if (nowMs - udpStats.lastAudioMs) < 1500.0 { return }
@@ -500,7 +509,7 @@ extension SyncClient {
     }
 
     func sendHello() {
-        _ = sendWs(["type": "hello", "name": deviceName, "unlocked": audioUnlocked])
+        _ = sendWs(["type": "hello", "name": deviceName, "unlocked": audioUnlocked, "playback": playbackEnabled])
     }
 
     func sendWsPing() {

@@ -98,7 +98,7 @@ export function setupMusic(connection,suggestion) {
       '用已登录的抖音 App 扫码，确认汽水音乐 PC 端登录后自动读取我的歌单。公开链接无需登录。未取得可直接播放的整曲时，将尝试公开试听。');
   }
   async function run(query) {
-    if (busy) return;
+    if (busy && query.op!=='login' && query.op!=='disconnect') return;
     cancel();
     busy = true;
     const version = generation;
@@ -177,6 +177,7 @@ export function setupMusic(connection,suggestion) {
         parent = null;
         if (qrWrap) qrWrap.hidden = false;
         if (result.image) {
+          $('soda-qr').onerror = ()=>{ cancel(); status('二维码图片加载失败，请点击重新扫码','error'); };
           $('soda-qr').src = result.image;
           $('soda-qr').hidden = false;
           $('soda-qr').onload = ()=>$('soda-qr').scrollIntoView({block:'center'});
@@ -199,7 +200,7 @@ export function setupMusic(connection,suggestion) {
               return run({op:'lists'});
             }
             if (![801,802].includes(reply.status)) {
-              if (reply.status===800) throw new Error('二维码已过期或已取消，请重新扫码');
+              if (reply.status===800) throw new Error(reply.message || '二维码已过期或已取消，请重新扫码');
               throw new Error(reply.message ? '登录失败（'+reply.status+'）：'+reply.message : '授权失败（状态码 '+reply.status+'），请重新扫码');
             }
             if (reply.status===802) status('已扫码，请在手机上点击确认');
@@ -209,7 +210,7 @@ export function setupMusic(connection,suggestion) {
             if (generation===version) { cancel(); status(e.message,'error'); }
           }
         }
-        timer = setTimeout(poll,2000);
+        timer = setTimeout(poll,source==='soda'?3000:2000);
         return;
       }
       if (query.op==='lists' && !query.id && !connected.has(source)) account(true);

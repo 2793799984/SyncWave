@@ -11,6 +11,7 @@ import static syncwave.Http.Bad;
 /** Host login. Only api.qishui.com can see the cookies, never the CDN or LAN. */
 final class SodaAccount {
     private static final String ORIGIN = "https://api.qishui.com";
+    private static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final String PASSPORT = "?passport_jssdk_version=2.4.13&passport_jssdk_type=normal"
         + "&is_from_ttaccountsdk=1&aid=386088&is_new_login=1";
     private static final String PC = "?aid=386088&version_code=30020100";
@@ -49,12 +50,18 @@ final class SodaAccount {
     private JSONObject request(String path, RequestBody body, boolean login) throws Exception {
         Map<String,Cookie> cookies = login ? pending : active;
         HttpUrl url = HttpUrl.get(ORIGIN+path);
-        Request.Builder builder = new Request.Builder().url(url);
+        Request.Builder builder = new Request.Builder().url(url)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Referer", ORIGIN + "/");
         StringJoiner header = new StringJoiner("; ");
         for (Cookie c : cookies.values()) {
             if (c.matches(url) && c.expiresAt()>System.currentTimeMillis()) header.add(c.name()+"="+c.value());
         }
         if (header.length()>0) builder.header("Cookie",header.toString());
+        Cookie csrf = cookies.get("passport_csrf_token");
+        if (csrf==null) csrf = cookies.get("passport_csrf_token_default");
+        if (csrf!=null && !csrf.value().isEmpty() && csrf.expiresAt()>System.currentTimeMillis())
+            builder.header("x-tt-passport-csrf-token",csrf.value());
         if (body!=null) builder.post(body);
         try (Response r = client.newCall(builder.build()).execute()) {
             List<Cookie> changes = Cookie.parseAll(url,r.headers());
@@ -93,9 +100,13 @@ final class SodaAccount {
         JSONObject data = request("/passport/web/get_qrcode/"+PASSPORT+
             "&next=https%3A%2F%2Fapi.qishui.com&need_logo=false&need_short_url=false",null,true);
         String image = data.optString("qrcode");
+        if (!image.isEmpty() && !image.startsWith("data:")) image = "data:image/png;base64," + image;
         String key = data.optString("token");
         if (data.optInt("error_code")!=0 || key.isEmpty() || !image.startsWith("data:image/png;base64,")
-            || image.length()>256000) throw new Bad(422,"汽水未返回二维码，请稍后重试");
+            || image.length()>256000) {
+            String desc = data.optString("description");
+            throw new Bad(422, desc.isEmpty() ? "汽水未返回二维码，请稍后重试" : "汽水获取二维码失败：" + desc);
+        }
         token = key;
         expires = now()+300000;
         return obj("image",image);
@@ -114,9 +125,22 @@ final class SodaAccount {
             cancel();
             throw new Bad(422,"账号需要额外验证，请在手机 App 完成验证后重新扫码");
         }
-        if (code!=0 || !state.matches("new|1|scanned|2|confirmed|3")) {
+        if (!d.optString("captcha").isEmpty()) {
+            cancel();
+            throw new Bad(422,"汽水音乐触发安全验证，请稍后重试或改用公开链接");
+        }
+        if (code!=0) {
+            cancel();
+            String desc = d.optString("description");
+            return desc.isEmpty() ? obj("status",code) : obj("status",code,"message",desc);
+        }
+        if (state.equals("expired") || state.equals("4") || state.equals("refused") || state.equals("5")) {
             cancel();
             return obj("status",800);
+        }
+        if (!state.matches("new|1|scanned|2|confirmed|3")) {
+            cancel();
+            return obj("status",800,"message","汽水登录状态异常（"+(state.isEmpty()?"empty":state)+"），请重新扫码");
         }
         if (state.equals("confirmed") || state.equals("3")) {
             Cookie session = pending.get("sessionid");

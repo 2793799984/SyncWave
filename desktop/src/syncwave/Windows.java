@@ -49,6 +49,7 @@ public final class Windows {
             throw e;
         }
         SyncServer room = server;
+        if (!headless) room.defaultAdmin(settings.getBoolean("defaultAdmin", false));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { room.close(); cache.delete(); }));
         if (headless) {
             System.out.println("LISTEN " + room.url());
@@ -192,7 +193,19 @@ public final class Windows {
         JButton rx = action("加入手机房间  ·  UDP 接收",false);
         rx.addActionListener(e -> openReceiverWindow(frame));
         p.add(rx);
-        gap(p,14);
+        gap(p,12);
+        JCheckBox grantAdmin = new JCheckBox("新设备默认授予房主权限（可点歌、控播放）", settings.getBoolean("defaultAdmin", false));
+        grantAdmin.setOpaque(false);
+        grantAdmin.setForeground(TEXT);
+        grantAdmin.setFont(new Font("Microsoft YaHei UI",Font.PLAIN,13));
+        grantAdmin.setAlignmentX(Component.LEFT_ALIGNMENT);
+        grantAdmin.addActionListener(e -> {
+            boolean enabled = grantAdmin.isSelected();
+            settings.putBoolean("defaultAdmin", enabled);
+            room.defaultAdmin(enabled);
+        });
+        p.add(grantAdmin);
+        gap(p,10);
         JCheckBox auto = new JCheckBox("自动更新",settings.getBoolean("autoUpdate",true));
         auto.setOpaque(false);
         auto.setForeground(TEXT);

@@ -10,9 +10,11 @@ export class Player {
     this.output = new OutputClock();
     const storage = typeof localStorage !== 'undefined' ? localStorage : null;
     this.autoSync = storage?.getItem('sw.autoSync') !== 'false';
+    this.playback = storage?.getItem('sw.playback') !== 'false';
     this.delay = +storage?.getItem('sw.delay') || 0;
     this.trim = +(storage?.getItem('sw.trim') ?? 100);
     this.jitter = +(storage?.getItem('sw.jitter') ?? 55);
+    this.id = '';
     this.measured = 0;
     this.drift = [];
     this.retiring = new Set();
@@ -82,8 +84,9 @@ export class Player {
     this.changed();
   }
 
-  identify(owner) {
+  identify(owner, id = '') {
     this.owner = owner;
+    this.id = id;
     this.online = true;
     this.state = null;
     this.applied = -1;
@@ -113,6 +116,21 @@ export class Player {
   receive(state) {
     const old = this.state;
     this.state = state;
+    const self = this.id ? state.devices?.find(d => d.id === this.id) : null;
+    if (self && typeof self.playback === 'boolean' && self.playback !== this.playback) {
+      this.playback = self.playback;
+      if (typeof localStorage !== 'undefined') localStorage.setItem('sw.playback', self.playback);
+      if (!this.playback) {
+        this.cancelLoad();
+        this.stop();
+        this.resetLive();
+        this.problem = '';
+        this.hasReported = false;
+      } else {
+        this.applied = -1;
+        this.hasReported = false;
+      }
+    }
     if (old?.track.id !== state.track.id || !!old?.live !== state.live) {
       this.cancelLoad();
       this.stop();
@@ -145,7 +163,7 @@ export class Player {
   volume(force = false) {
     if (!this.ctx || !this.state) return;
     const {muted, level, levelAt} = this.state;
-    const value = muted ? 0 : (level / 100) * (this.trim / 100);
+    const value = (muted || !this.playback) ? 0 : (level / 100) * (this.trim / 100);
     if (!force && value === this.lastLevel) return;
     this.lastLevel = value;
     const now = this.ctx.currentTime;
@@ -168,7 +186,7 @@ export class Player {
   }
 
   async prepare() {
-    if (!this.online || !this.unlocked || !this.state || this.state.live) return;
+    if (!this.online || !this.unlocked || !this.playback || !this.state || this.state.live) return;
     const id = this.state.track.id;
     if (this.bufferId === id && this.buffer) {
       if (!this.hasReported && this.clock.locked) {
@@ -238,7 +256,7 @@ export class Player {
 
   apply() {
     const s = this.state;
-    if (!this.online || !this.unlocked || !this.clock.locked || !s || s.live ||
+    if (!this.online || !this.unlocked || !this.playback || !this.clock.locked || !s || s.live ||
         this.bufferId !== s.track.id || this.applied === s.rev) return;
     const {t, now} = this.measure();
     if (s.mode !== 'playing') {
@@ -318,7 +336,7 @@ export class Player {
   }
 
   probe(message) {
-    if (!this.unlocked || !this.clock.locked || !this.online || this.state?.live) return;
+    if (!this.unlocked || !this.playback || !this.clock.locked || !this.online || this.state?.live) return;
     const {ctx} = this;
     // Use fresh, untrimmed timing so the result is an absolute correction, not an increment.
     const {t, now} = this.measure();
@@ -345,7 +363,7 @@ export class Player {
   }
 
   packet(data) {
-    if (!this.unlocked || !this.state?.live || this.owner || !this.clock.locked ||
+    if (!this.unlocked || !this.playback || !this.state?.live || this.owner || !this.clock.locked ||
         data.byteLength <= 16 || data.byteLength % 4) return;
     const info = new DataView(data);
     const seq = info.getUint32(0, true);

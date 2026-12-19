@@ -12,8 +12,8 @@ const platform = /iPhone/.test(navigator.userAgent) ? 'iPhone' :
   /iPad/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 ? 'iPad' :
   /Android/.test(navigator.userAgent) ? 'Android 手机' : /Macintosh/.test(navigator.userAgent) ? 'Mac' :
   /Windows/.test(navigator.userAgent) ? 'Windows 电脑' : '浏览器';
-// Keep the existing room UI for iOS, including iPadOS in desktop mode.
-const dashboard = !['iPhone','iPad'].includes(platform) && !/iPod/.test(navigator.userAgent);
+// Use the unified dashboard UI across all platforms, including iOS and iPadOS.
+const dashboard = true;
 if (dashboard) {
   const theme = document.createElement('link');
   theme.rel = 'stylesheet';
@@ -32,6 +32,11 @@ const handlers = {
   dragVolume:false,
   seeking:false,
   select: id => command('select',{id,play:true}),
+  togglePlayback: async device => {
+    const next = device.playback === false;
+    if (next && device.id === info?.id && !player.unlocked) await player.enable();
+    command('playback',{id:device.id,enabled:next});
+  },
   remove: track => {
     ask('从本次房间移除「' + track.name + '」？原文件会保留。',()=>command('remove',{id:track.id}));
   }
@@ -70,7 +75,7 @@ const connection = new Connection({
       $('music-open').hidden = $('guide-music').hidden = !data.owner;
       document.dispatchEvent(new Event('room-access'));
     }
-    player.identify(data.owner);
+    player.identify(data.owner, data.id);
     hello();
     if (joined) {
       gate('ready');
@@ -110,7 +115,7 @@ const send = value => connection.send(value);
 const command = (type, extra={}) => {
   if (!send({type,...extra})) toast('正在重连，请稍后再试');
 };
-const hello = () => send({type:'hello', name:deviceName, unlocked:!!player.unlocked});
+const hello = () => send({type:'hello', name:deviceName, unlocked:!!player.unlocked, playback:!!player.playback});
 const player = new Player(connection.clock,send,
   (id, signal) => connection.request('/api/track/' + id, {signal}).then(r => r.arrayBuffer()),
   render,toast);
@@ -224,9 +229,10 @@ click('later',()=>localSetting('delay',player.delay+1));
 click('tick',()=>{close(); handlers.select('tick');});
 click('calibrate',()=>{
   if (!state) return;
-  const active = state.devices.filter(d=>d.unlocked);
+  const active = state.devices.filter(d=>d.unlocked && d.playback !== false);
   if (active.length < 2)
-    return toast('请先让至少两台设备加入房间并开启声音');
+    return toast('请先让至少两台设备加入房间并开启播放');
+  if (!player.playback) return toast('请先开启本机播放后再校准');
   if (state.muted || state.level < 10 || player.trim < 10) return toast('请先将设备音量调到适中');
   if (!player.unlocked || !player.clock.locked) return toast('请开启声音并等待时钟同步');
   close();
@@ -319,7 +325,7 @@ click('copy',()=>copyInvitation($('address').value + (install ? info.installer :
 if (dashboard) click('pin-box',()=>copyInvitation($('room-code').textContent,'房间码'));
 
 click('play',async()=>{
-  if (!player.unlocked) { await enter(); if (!player.unlocked) return; }
+  if (player.playback && !player.unlocked) { await enter(); if (!player.unlocked) return; }
   if (!state) return;
   command(state.mode === 'paused' ? 'play' : 'pause');
 });

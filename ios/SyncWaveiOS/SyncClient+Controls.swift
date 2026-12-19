@@ -42,7 +42,7 @@ extension SyncClient {
     }
 
     func updateGain() {
-        audio.gain = muted ? 0 : Float((Double(roomLevel) / 100.0) * (localTrim / 100.0))
+        audio.gain = (muted || !playbackEnabled) ? 0 : Float((Double(roomLevel) / 100.0) * (localTrim / 100.0))
     }
 
     func onClockLocked() {
@@ -60,6 +60,22 @@ extension SyncClient {
         roomLevel = state.level
         muted = state.muted
         roomDelayMs = state.liveDelay
+        if let selfId = welcome?.id,
+           let me = state.devices.first(where: { $0.id == selfId }),
+           me.playback != playbackEnabled {
+            playbackEnabled = me.playback
+            if !me.playback {
+                trackLoadTask?.cancel()
+                trackLoadTask = nil
+                loadingTrackId = ""
+                trackProblem = ""
+                reportedReadyId = ""
+                audio.clearTrack()
+                audio.resetLive()
+            } else {
+                reportedReadyId = ""
+            }
+        }
         updateGain()
         audio.setLiveMode(state.live)
 
@@ -76,7 +92,9 @@ extension SyncClient {
             }
         }
 
-        if state.live {
+        if !playbackEnabled {
+            statusText = playerStatusLabel
+        } else if state.live {
             statusText = clock.locked ? (udpActive ? "UDP 原生低延迟同步中" : "实时转播同步中") : "正在锁定房间时钟…"
         } else {
             prepareTrackIfNeeded()
@@ -89,7 +107,7 @@ extension SyncClient {
     }
 
     func applyTrackSchedule(_ state: RoomState) {
-        guard connected, audioUnlocked, clock.locked, !state.live,
+        guard connected, audioUnlocked, playbackEnabled, clock.locked, !state.live,
               loadedTrackId == state.track.id else { return }
         audio.updateTrackSchedule(
             trackId: state.track.id,
@@ -102,7 +120,7 @@ extension SyncClient {
 
 extension SyncClient {
     func prepareTrackIfNeeded() {
-        guard connected, audioUnlocked, let state = roomState, !state.live else { return }
+        guard connected, audioUnlocked, playbackEnabled, let state = roomState, !state.live else { return }
         let track = state.track
         if loadedTrackId == track.id {
             if reportedReadyId != track.id, clock.locked {
@@ -197,6 +215,7 @@ extension SyncClient {
     var playerStatusLabel: String {
         guard connected else { return "正在重连" }
         guard let state = roomState else { return "连接中" }
+        if !playbackEnabled { return state.mode == "playing" ? "本机不播放 · 同步中" : "本机不播放" }
         if state.live { return udpActive ? "UDP 实时转播" : "实时转播" }
         if !trackProblem.isEmpty { return "加载失败" }
         if !loadingTrackId.isEmpty || state.mode == "loading" { return "正在缓冲" }
@@ -217,7 +236,7 @@ extension SyncClient {
     }
 
     func togglePlay() {
-        if !audioUnlocked {
+        if playbackEnabled && !audioUnlocked {
             recoverAudio()
             if !audioUnlocked { return }
         }
@@ -263,6 +282,13 @@ extension SyncClient {
         let level = roomState?.level ?? roomLevel
         let nextMute = !(roomState?.muted ?? muted)
         command("volume", extra: ["value": level, "mute": nextMute])
+    }
+
+    func setDevicePlayback(id: String, enabled: Bool) {
+        if enabled && id == welcome?.id && !audioUnlocked {
+            recoverAudio()
+        }
+        command("playback", extra: ["id": id, "enabled": enabled])
     }
 
     func sendMediaAction(_ action: String) {

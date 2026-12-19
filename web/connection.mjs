@@ -6,6 +6,7 @@ export class Connection {
     this.clock = new Clock();
     const fragment = new URLSearchParams(location.hash.slice(1).replace(/^([A-Za-z0-9_-]+)(&|$)/, 'key=$1$2'));
     this.key = fragment.get('key') || sessionStorage.getItem('sw.key') || '';
+    this.peerId = '';
     this.shareText = fragment.get('share')?.slice(0,4096) || '';
     this.counter = 0;
     this.generation = 0;
@@ -54,6 +55,7 @@ export class Connection {
       if (data.type === 'welcome') {
         clearTimeout(timeout);
         this.everReady = this.connected = true;
+        this.peerId = data.id || '';
         this.retries = 0;
         this.lastPong = performance.now();
         this.clock.reset(data.now - performance.now());
@@ -136,12 +138,15 @@ export class Connection {
     this.stop();
     sessionStorage.removeItem('sw.key');
     this.key = '';
+    this.peerId = '';
     this.everReady = false;
     this.events.pair();
   }
 
   async request(path, options = {}) {
-    const result = await fetch(path, {...options, headers:{'Authorization':'Bearer ' + this.key}});
+    const headers = {'Authorization':'Bearer ' + this.key};
+    if (this.peerId) headers['X-Peer-Id'] = this.peerId;
+    const result = await fetch(path, {...options, headers});
     if (!result.ok) throw Object.assign(new Error(await result.text()),{status:result.status});
     return result;
   }

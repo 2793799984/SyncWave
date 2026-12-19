@@ -104,14 +104,15 @@ export function draw(state, info, player, handlers) {
   const {track, mode, live, devices, queue, suggestion} = state;
   const localAndroid = info.android && info.owner && !!window.SyncWaveNative;
   const playing = mode === 'playing', pending = mode === 'loading';
-  const actual = !player.online ? '正在重连' : live ? '实时转播' : player.problem ? '加载失败' :
+  const actual = !player.online ? '正在重连' : !player.playback ? (playing ? '本机不播放 · 同步中' : '本机不播放') :
+    live ? '实时转播' : player.problem ? '加载失败' :
     player.loading || pending ? '正在缓冲' : !player.unlocked ? '等待声音' :
     !player.clock.locked ? '正在对时' : playing ? '同步播放中' : state.pos ? '已暂停' : '准备就绪';
   text('playing-status', actual);
   text('mini-status',actual);
   text('online', player.online ? devices.length + ' 台在线' : '重连中');
   $('network').classList.toggle('offline', !player.online);
-  document.querySelector('.player').classList.toggle('is-playing', player.online && (live || playing) && player.unlocked);
+  document.querySelector('.player').classList.toggle('is-playing', player.online && (live || playing) && (player.unlocked || !player.playback));
   text('source-label',live ? '转播中' : state.cast ? '投放已开' : '音源');
   const title = live ? 'Android 实时转播' : nameOf(track);
   text('track-title',title);
@@ -139,15 +140,15 @@ export function draw(state, info, player, handlers) {
   $('play').classList.toggle('pending',pending);
   buttonIcon('play', pending ? 'loading' : playing ? 'pause' : 'play');
   for (const id of ['prev','next']) $(id).disabled = !queue.length;
-  $('play').disabled = !player.online || !!player.problem;
+  $('play').disabled = !player.online || (player.playback && !!player.problem);
   $('mini-play').hidden = live && !state.canControl;
-  $('mini-play').disabled = !player.online || (!live && !!player.problem);
+  $('mini-play').disabled = !player.online || (!live && player.playback && !!player.problem);
   $('mini-play').setAttribute('aria-label',live ? '播放或暂停音源' : $('play').getAttribute('aria-label'));
   buttonIcon('mini-play', live ? 'headphones' : pending ? 'loading' : playing ? 'pause' : 'play');
   const repeat = {one:'单曲循环', list:'列表循环', stop:'顺序播放'}[state.repeat];
   if (widgets.probes) {
     text('stat-devices',String(devices.length));
-    const ready = devices.filter(d => d.unlocked && (live || d.ready) && !d.error).length;
+    const ready = devices.filter(d => d.playback !== false && d.unlocked && (live || d.ready) && !d.error).length;
     text('stat-ready',ready + ' 台已就绪');
     text('stat-songs',String(queue.length));
     text('stat-mode',live ? '实时转播' : repeat);
@@ -157,11 +158,11 @@ export function draw(state, info, player, handlers) {
   $('repeat').title = repeat;
   $('repeat').setAttribute('aria-label',repeat);
   buttonIcon('repeat',state.repeat === 'list' ? 'repeat' : state.repeat);
-  $('seek').disabled = !track.ms || !!player.problem;
+  $('seek').disabled = !track.ms || (player.playback && !!player.problem);
   $('seek').max = track.ms || 1;
   text('duration',track.ms ? clockText(track.ms) : '–:––');
-  $('unlock-again').hidden = !!player.unlocked || !player.online;
-  $('retry').hidden = !player.problem;
+  $('unlock-again').hidden = !player.playback || !!player.unlocked || !player.online;
+  $('retry').hidden = !player.playback || !player.problem;
   if (!handlers.dragVolume) {
     paintSlider($('level'),state.level);
     text('percent',state.muted ? '静音' : state.level + '%');
@@ -178,24 +179,35 @@ export function draw(state, info, player, handlers) {
   const members = devices.map(device => {
     const local = info.id === device.id;
     const pc = /windows|mac|pc|电脑|linux/i.test(device.name);
+    const playback = device.playback !== false;
+    const canToggle = !(live && device.owner);
     const extra = [local ? '本机' : '', device.owner ? '房主' : '', device.udp ? 'UDP 原生' : '',
       device.rtt ? device.rtt + ' ms 往返' : ''].filter(Boolean);
     const detail = extra.join(' · ') || '局域网设备';
-    const active = device.unlocked && (live || device.ready);
-    const status = !device.unlocked ? '未启用' :
+    const active = playback && device.unlocked && (live || device.ready);
+    const status = !playback ? '不播放' : !device.unlocked ? '未启用' :
       live ? device.owner ? '音源' : (device.udp ? 'UDP同步' : '接收中') : device.error ? '解码失败' :
         !device.ready ? '缓冲中' : playing ? '播放中' : '已就绪';
-    if (widgets.members) return {id:device.id,local,pc,name:device.name,extra:detail,status};
-    const item = elem('li','member' + (local ? ' self' : ''));
+    if (widgets.members) return {device,id:device.id,local,pc,name:device.name,extra:detail,status,playback,canToggle};
+    const item = elem('li','member' + (local ? ' self' : '') + (playback ? '' : ' silent'));
     const image = elem('div','member-icon');
     image.append(glyph(pc ? 'pc' : 'phone'));
     const desc = elem('div','description');
     desc.append(elem('b','',device.name),elem('small','',detail));
     const tag = elem('span',active ? 'tag' : 'tag wait',status);
     item.append(image,desc,tag);
+    if (canToggle) {
+      const toggle = elem('button','plain circle secondary member-toggle');
+      toggle.setAttribute('aria-pressed',String(playback));
+      toggle.setAttribute('aria-label',(playback ? '关闭 ' : '开启 ') + device.name + ' 播放');
+      toggle.title = playback ? '设为不播放' : '恢复该设备播放';
+      toggle.append(glyph(playback ? 'volume' : 'muted'));
+      toggle.onclick = () => handlers.togglePlayback(device);
+      item.append(toggle);
+    }
     return item;
   });
-  if (widgets.members) widgets.members(members);
+  if (widgets.members) widgets.members(members,handlers);
   else $('members').replaceChildren(...members);
   const key = track.id + ':' + queue.map(t=>t.id).join(',') + ':' + live;
   if (key !== queueKey) {

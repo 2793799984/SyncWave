@@ -6,7 +6,7 @@ import { Item, ItemContent, ItemDescription, ItemTitle, ItemMedia, ItemActions, 
 import { Label } from "./components/ui/label"
 import { AudioSlider, PlaybackIcon, UploadProgress } from "./controls"
 import { Activity,AudioLines,Cast,ChevronDown,ChevronRight,ExternalLink,Headphones,Link2,ListMusic,Monitor,
-  Plus,Radio,SkipBack,SkipForward,SlidersHorizontal,Smartphone,QrCode,X } from "lucide-react"
+  Plus,Radio,SkipBack,SkipForward,SlidersHorizontal,Smartphone,QrCode,Volume2,VolumeX,X } from "lucide-react"
 
 const click=(id:string)=>document.getElementById(id)?.click()
 
@@ -184,12 +184,22 @@ export function Devices() {
   </Card>
 }
 
-export function MemberRows({rows}) {
-  return rows.map(({id,local,pc,name,extra,status})=>
-    <Item key={id} size="sm" className={"member flex-nowrap "+(local?"self":"")} variant="muted">
+export function MemberRows({rows,handlers}) {
+  return rows.map(({device,id,local,pc,name,extra,status,playback,canToggle})=>
+    <Item key={id} size="sm" className={"member flex-nowrap "+(local?"self ":"")+(playback?"":"opacity-70")} variant="muted">
       <ItemMedia>{pc?<Monitor className="size-5"/>:<Smartphone className="size-5"/>}</ItemMedia>
       <ItemContent className="min-w-0"><ItemTitle className="block max-w-full truncate">{name}</ItemTitle><ItemDescription>{extra}</ItemDescription></ItemContent>
-      <Badge variant="outline" className="tag">{status}</Badge>
+      <Badge variant={playback?"outline":"secondary"} className="tag shrink-0">{status}</Badge>
+      {canToggle && <Button
+        variant={playback?"ghost":"secondary"}
+        size="icon-sm"
+        className="shrink-0 text-muted-foreground hover:text-foreground"
+        aria-pressed={playback}
+        aria-label={(playback?"关闭 ":"开启 ")+name+" 播放"}
+        title={playback?"设为不播放":"恢复该设备播放"}
+        onClick={()=>handlers.togglePlayback(device)}>
+        {playback?<Volume2 className="size-4"/>:<VolumeX className="size-4"/>}
+      </Button>}
     </Item>)
 }
 

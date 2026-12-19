@@ -12,7 +12,7 @@
 
 /* Only the active card's contents can overflow the viewport. */
 html, body { overflow: clip; height: 100%; }
-#gate { height:100dvh; overflow:auto; --glow:color-mix(in srgb,var(--color-primary) 12%,transparent); }
+#gate { height:100dvh; overflow:auto; --glow:color-mix(in srgb,var(--color-primary) 12%,transparent); padding:max(1rem,env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) max(1rem,env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left)); }
 .room-art { display:grid; place-items:center; min-width:0; height:var(--art-height); margin-bottom:6px; color:var(--color-primary); }
 .room-art > * { display:none; }
 .room-art > svg { width:min(100%,248px); height:100%; min-height:0; }
@@ -195,8 +195,8 @@ html, body { overflow: clip; height: 100%; }
   #install-tabs [data-slot=tabs-trigger] { gap:4px; padding-inline:4px; }
 }
 #main { overflow: clip; }
-#main > header { height:clamp(48px,7dvh,64px); }
-#main > footer { flex:none; }
+#main > header { height:calc(clamp(48px,7dvh,64px) + env(safe-area-inset-top)); padding-top:env(safe-area-inset-top); }
+#main > footer { flex:none; padding-bottom:max(.5rem,env(safe-area-inset-bottom)); }
 #foot-status { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .room-grid {
   --space:clamp(10px,1.7dvh,22px);

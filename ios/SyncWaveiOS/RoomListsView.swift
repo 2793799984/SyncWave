@@ -62,8 +62,10 @@ struct DevicesCardView: View {
 
     private func deviceRow(_ device: DeviceInfo) -> some View {
         let isLocal = device.id == selfId
-        let active = device.unlocked && (isLive || device.ready)
+        let canToggle = !(isLive && device.owner)
+        let active = device.playback && device.unlocked && (isLive || device.ready)
         let tagText: String = {
+            if !device.playback { return "不播放" }
             if !device.unlocked { return "未启用" }
             if isLive { return device.owner ? "音源" : (device.udp ? "UDP同步" : "接收中") }
             if !device.error.isEmpty { return "解码失败" }
@@ -96,11 +98,25 @@ struct DevicesCardView: View {
             Spacer(minLength: 8)
             Text(tagText)
                 .font(.caption2.weight(.semibold))
-                .foregroundColor(active ? SWTheme.mint : SWTheme.coral)
+                .foregroundColor(!device.playback ? SWTheme.dim : (active ? SWTheme.mint : SWTheme.coral))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .background((active ? SWTheme.mint : SWTheme.coral).opacity(0.13), in: Capsule())
+                .background((!device.playback ? Color.white : (active ? SWTheme.mint : SWTheme.coral)).opacity(0.13), in: Capsule())
+            if canToggle {
+                Button {
+                    client.setDevicePlayback(id: device.id, enabled: !device.playback)
+                } label: {
+                    Image(systemName: device.playback ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(device.playback ? .white.opacity(0.8) : SWTheme.dim)
+                        .frame(width: 32, height: 32)
+                        .background(.white.opacity(device.playback ? 0.06 : 0.1), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel((device.playback ? "关闭 " : "开启 ") + device.name + " 播放")
+            }
         }
+        .opacity(device.playback ? 1.0 : 0.72)
         .padding(.vertical, 4)
     }
 }

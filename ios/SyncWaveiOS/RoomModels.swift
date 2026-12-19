@@ -53,6 +53,7 @@ struct DeviceInfo: Identifiable, Equatable {
     let owner: Bool
     let unlocked: Bool
     let udp: Bool
+    let playback: Bool
     let delay: Double
     let latency: Double
     let rtt: Double
@@ -73,6 +74,7 @@ struct DeviceInfo: Identifiable, Equatable {
             owner: dict["owner"] as? Bool ?? false,
             unlocked: dict["unlocked"] as? Bool ?? false,
             udp: dict["udp"] as? Bool ?? false,
+            playback: dict["playback"] as? Bool ?? true,
             delay: (dict["delay"] as? NSNumber)?.doubleValue ?? 0,
             latency: (dict["latency"] as? NSNumber)?.doubleValue ?? 0,
             rtt: (dict["rtt"] as? NSNumber)?.doubleValue ?? 0,

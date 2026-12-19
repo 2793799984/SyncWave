@@ -118,6 +118,7 @@ public final class SyncServer implements Closeable, Room.Hooks {
     public void liveStatus(String status) { room.liveStatus(status); }
     public void sourceChanged(int percent) { room.sourceChanged(percent); }
     public void notice(String message) { room.notice(message); }
+    public void defaultAdmin(boolean enabled) { room.defaultAdmin(enabled); }
     void onCalibration(BiConsumer<Room, Room.Peer> handler) { calibration = handler; }
     @Override public void requestCalibration(Room.Peer owner) {
         if (calibration != null) calibration.accept(room, owner);
@@ -206,7 +207,9 @@ public final class SyncServer implements Closeable, Room.Hooks {
                     if (!same("Bearer " + key, auth) && !(loop && same("Bearer " + ownerKey, auth)))
                         throw new Bad(403, "需要配对");
                     if (req.path.equals("/api/music")) {
-                        if (!loop || !same("Bearer " + ownerKey, auth)) throw new Bad(403,"仅建房端可访问音乐账号");
+                        boolean hostAuth = loop && same("Bearer " + ownerKey, auth);
+                        boolean adminAuth = same("Bearer " + key, auth) && room.isAdmin(req.get("x-peer-id"), s.getInetAddress());
+                        if (!hostAuth && !adminAuth) throw new Bad(403,"需要房主权限才能访问音乐账号");
                         req.require("POST");
                         json(out,library.run(new JSONObject(req.body(8192))));
                     } else api(req, out);

@@ -1,6 +1,7 @@
 package syncwave;
 
 import okhttp3.*;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.Closeable;
@@ -46,7 +47,8 @@ public final class UdpReceiverSession implements Closeable {
     private volatile WebSocket ws;
     private ScheduledFuture<?> reconnectFuture;
     private boolean udpTimersStarted;
-    private volatile boolean closed, connected, muted;
+    private volatile boolean closed, connected, muted, playbackEnabled = true;
+    private volatile String selfId = "";
     private volatile int roomLevel = 65;
     private volatile float localTrim = 1.0f;
     private volatile double outputLatencyMs = 25.0;
@@ -63,7 +65,7 @@ public final class UdpReceiverSession implements Closeable {
 
     public ClockFilter clock() { return clock; }
     public SyncResampler resampler() { return resampler; }
-    public float gain() { return muted ? 0f : (roomLevel / 100f) * localTrim; }
+    public float gain() { return (muted || !playbackEnabled) ? 0f : (roomLevel / 100f) * localTrim; }
     public double outputLatencyMs() { return outputLatencyMs; }
     public double acousticOffsetMs() { return acousticOffsetMs; }
     public void setOutputLatencyMs(double ms) { outputLatencyMs = limit(ms, 0, 400); }
@@ -163,6 +165,7 @@ public final class UdpReceiverSession implements Closeable {
         String type = m.optString("type", "");
         if (type.equals("welcome")) {
             connected = true;
+            selfId = m.optString("id", "");
             clock.reset(m.optDouble("now", 0) - Util.now());
             udpPort = m.optInt("udpPort", 0);
             sendWs(obj("type", "hello", "name", deviceName, "unlocked", true));
@@ -171,8 +174,19 @@ public final class UdpReceiverSession implements Closeable {
         } else if (type.equals("state")) {
             roomLevel = m.optInt("level", roomLevel);
             muted = m.optBoolean("muted", muted);
+            JSONArray devices = m.optJSONArray("devices");
+            if (devices != null && !selfId.isEmpty()) {
+                for (int i = 0; i < devices.length(); i++) {
+                    JSONObject d = devices.optJSONObject(i);
+                    if (d != null && selfId.equals(d.optString("id", ""))) {
+                        playbackEnabled = d.optBoolean("playback", true);
+                        break;
+                    }
+                }
+            }
             boolean live = m.optBoolean("live", false);
-            String st = live ? (clock.locked() ? "UDP 实时同步中" : "正在对时…") : "等待建房端开启实时转播";
+            String st = !playbackEnabled ? "本机不播放" :
+                live ? (clock.locked() ? "UDP 实时同步中" : "正在对时…") : "等待建房端开启实时转播";
             listener.onState(st, true, clock.rtt(), resampler.errorMs(), m.optDouble("liveDelay", resampler.playDelayMs()));
         } else if (type.equals("probe")) {
             activeProbeId = m.optString("id", "");

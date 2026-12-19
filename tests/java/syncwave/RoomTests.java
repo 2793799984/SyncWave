@@ -15,6 +15,7 @@ public final class RoomTests {
         boolean owner;
         boolean desktop;
         int requests;
+        int pcmCount;
         String id=token(5);
         List<JSONObject> inbox=new ArrayList<>();
         Stub(boolean local) { owner=local; }
@@ -27,11 +28,12 @@ public final class RoomTests {
         public InetAddress address(){ return InetAddress.getLoopbackAddress(); }
         public boolean owner(){ return owner; }
         public void send(JSONObject m){ inbox.add(m); }
-        public void pcm(byte[] bytes) {}
+        public void pcm(byte[] bytes) { pcmCount++; }
         JSONObject last(){ return inbox.get(inbox.size()-1); }
     }
     public static void main(String[] args) throws Exception {
         timeline();
+        devicePlaybackToggle();
         shares();
         SodaTests.run();
         UpdateTests.run();
@@ -87,6 +89,40 @@ public final class RoomTests {
         assert r.snapshot().optString("mode").equals("loading");
         r.detach(phone);
         assert r.snapshot().optString("mode").equals("playing");
+        r.close();
+    }
+
+    static void devicePlaybackToggle() {
+        Stub host = new Stub(true), phone1 = new Stub(false), phone2 = new Stub(false);
+        Room r = new Room(host);
+        assert r.attach(host, obj());
+        assert r.attach(phone1, obj());
+        assert r.attach(phone2, obj());
+        r.handle(host, obj("type", "hello", "name", "Windows 电脑", "unlocked", true, "playback", false));
+        r.handle(phone1, obj("type", "hello", "name", "Phone 1", "unlocked", true));
+        r.handle(phone2, obj("type", "hello", "name", "Phone 2", "unlocked", true));
+        // Host does not send ready; once both phones are ready, playback starts immediately.
+        r.handle(host, obj("type", "play"));
+        assert "loading".equals(r.snapshot().optString("mode"));
+        r.handle(phone1, obj("type", "ready", "id", "demo", "ms", 32000));
+        assert "loading".equals(r.snapshot().optString("mode"));
+        r.handle(phone2, obj("type", "ready", "id", "demo", "ms", 32000));
+        assert "playing".equals(r.snapshot().optString("mode"));
+        // Turning off playback on a loading device unblocks the room immediately.
+        r.handle(host, obj("type", "select", "id", "tick", "play", true));
+        r.handle(phone1, obj("type", "ready", "id", "tick", "ms", 30000));
+        assert "loading".equals(r.snapshot().optString("mode"));
+        r.handle(host, obj("type", "playback", "id", phone2.id, "enabled", false));
+        assert "playing".equals(r.snapshot().optString("mode"));
+        // Live PCM skips non-playing devices.
+        r.live(true, false, 0);
+        r.pcm(new byte[32]);
+        assert phone1.pcmCount == 1 && phone2.pcmCount == 0 && host.pcmCount == 0;
+        // Acoustic probe skips non-playing devices.
+        r.live(false, false, 0);
+        assert r.beginProbe() == null; // Only phone1 is playing.
+        r.handle(phone2, obj("type", "playback", "id", phone2.id, "enabled", true));
+        assert r.beginProbe() != null; // phone1 and phone2 are both playing.
         r.close();
     }
 

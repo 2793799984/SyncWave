@@ -181,7 +181,7 @@ export function mount() {
   let newest:typeof probes[number] | undefined
   return {
     ...dialogs, toast,
-    members(rows){members.render(<MemberRows rows={rows}/>)},
+    members(rows,handlers){members.render(<MemberRows rows={rows} handlers={handlers}/>)},
     songs(rows,handlers,live){queue=rows.map(row=>row.name);songs.render(<SongRows rows={rows} handlers={handlers} live={live}/>)},
     probes(samples){
       if(newest===samples.at(-1)) return

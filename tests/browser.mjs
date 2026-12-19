@@ -118,7 +118,7 @@ try{
   await screenshot(b,'phone');
   await screenshot(a,'desktop');
   assert.equal(await a.locator('#main > div > [data-slot="card"]').count(),4);
-  assert.equal(await b.locator('[data-slot="sidebar-wrapper"]').count(),0,'Keep iOS on its existing UI');
+  assert.equal(await b.locator('[data-slot="sidebar-wrapper"]').count(),1,'iOS should use unified dashboard UI');
   await ui(a,'stat-devices','2');
   await a.waitForFunction(()=>document.querySelectorAll('.recharts-bar-rectangle').length>=5);
   assert(await a.evaluate(async()=>{
@@ -161,13 +161,12 @@ try{
   await a.click('[data-slot="sidebar-trigger"]');
   await a.waitForSelector('[data-slot="sidebar"][data-state="expanded"]',{state:'attached'});
   await b.setViewportSize({width:375,height:667});
-  await b.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
-  await b.waitForSelector('#compact:visible');
-  await b.click('#mini-share');
+  await b.getByRole('tab',{name:'队列'}).click();
+  await b.click('#share');
   await b.waitForSelector('#paste:visible');
   await b.click('#close');
-  await b.click('#go-player');
-  await b.waitForFunction(()=>scrollY===0);
+  await b.getByRole('tab',{name:'播放'}).click();
+  await b.waitForSelector('#player:visible');
   await b.setViewportSize({width:440,height:956});
   await a.click('#quick-cast');
   await a.waitForSelector('#source-add:visible');
@@ -187,12 +186,17 @@ try{
   await a.waitForSelector('#sync-switch[data-state=checked]');
   await ui(a,'delay-val','0 ms');
   await a.click('#close');
+  await b.getByRole('tab',{name:'设备'}).click();
   await b.click('#adjust');
-  assert(await b.isChecked('#auto-sync'));
-  await b.uncheck('#auto-sync');
-  assert.equal(await b.evaluate(()=>localStorage.getItem('sw.autoSync')),'false');
-  await b.check('#auto-sync');
+  const bAuto=b.getByRole('switch',{name:'自动调节出声时间'});
+  await bAuto.waitFor();
+  assert.equal(await bAuto.getAttribute('aria-checked'),'true');
+  await bAuto.click();
+  await b.waitForFunction(()=>localStorage.getItem('sw.autoSync')==='false');
+  await bAuto.click();
+  await b.waitForFunction(()=>localStorage.getItem('sw.autoSync')==='true');
   await b.click('#close');
+  await b.getByRole('tab',{name:'播放'}).click();
   await b.click('#play');
   await Promise.all(both.map(p=>ui(p,'playing-status','同步播放中')));
   await sleep(1150);
@@ -226,7 +230,9 @@ try{
     {name:'这是一首名字比较长的测试歌曲 <track> with & special characters.wav',mimeType:'audio/wav',buffer:wav(10,660)}
   ]);
   await Promise.all(both.map(p=>ui(p,'queue-count','2')));
+  await b.getByRole('tab',{name:'队列'}).click();
   await b.locator('.song button:first-child').nth(0).click();
+  await b.getByRole('tab',{name:'播放'}).click();
   await Promise.all(both.map(p=>ui(p,'track-title','海边 & 晚风')));
   await Promise.all(both.map(p=>ui(p,'playing-status','同步播放中')));
   await sleep(650);
@@ -235,12 +241,14 @@ try{
   await a.click('#next');
   await b.waitForFunction(()=>document.querySelector('#track-title')?.textContent.includes('<track>'));
   for (const p of both) assert(await checkWidth(p),'Long title overflow');
+  await b.getByRole('tab',{name:'设备'}).click();
   await b.click('#adjust');
   await b.click('#later'); await b.click('#later');
   await ui(b,'delay-val','+2 ms');
   await slider(b,'trim',50);
   await b.click('#close'); await sleep(300);
   assert(Math.abs(await gain(b)-.16)<.01 && Math.abs(await gain(a)-.32)<.01,'Independent trim');
+  await b.getByRole('tab',{name:'队列'}).click();
   await b.click('#share');
   await b.fill('#paste','分享歌曲《海边》 https://music.163.com/song?id=123');
   await b.click('#submit-link');
@@ -277,9 +285,11 @@ try{
   for (const p of both) assert(await audio(p)>.001,'Silent after rapid pause->seek->play');
   await a.click('#play');
   await ui(b,'playing-status','已暂停');
+  await b.getByRole('tab',{name:'设备'}).click();
   await b.click('#adjust');
   await screenshot(b,'settings');
   await b.click('#close');
+  await b.getByRole('tab',{name:'播放'}).click();
   await b.click('#source');
   await screenshot(b,'sources');
   await b.click('#close');
