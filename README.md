@@ -1,4 +1,34 @@
+<div align="center">
+
 # SyncWave
+
+**局域网跨设备同步听歌 · Android / iOS / Windows 组队播放器**
+
+<p>
+  <a href="https://github.com/2793799984/SyncWave/releases/latest">
+    <img src="https://img.shields.io/badge/Android-10%2B%20(.apk)-6DB33F?style=flat-square&logo=android&logoColor=white" alt="Android 10+ (.apk)" />
+  </a>
+  <a href="https://github.com/2793799984/SyncWave/releases/latest">
+    <img src="https://img.shields.io/badge/iOS-Safari%20%2F%2016%2B%20(.ipa)-0098E6?style=flat-square&logo=apple&logoColor=white" alt="iOS Safari / 16+ (.ipa)" />
+  </a>
+  <a href="https://github.com/2793799984/SyncWave/releases/latest">
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20x64%20(.exe)-0078D4?style=flat-square" alt="Windows 10/11 x64 (.exe)" />
+  </a>
+</p>
+<p>
+  <a href="https://github.com/2793799984/SyncWave/releases/latest">
+    <img src="https://img.shields.io/github/v/release/2793799984/SyncWave?style=flat-square&label=Release&color=7C3AED" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Sync-LAN%20HTTP%20%C2%B7%20WS%20%C2%B7%20UDP-3B5998?style=flat-square" alt="LAN HTTP WS UDP" />
+  <a href="ui/README.md">
+    <img src="https://img.shields.io/badge/UI-React%20%2B%20shadcn%2Fui-475569?style=flat-square" alt="React + shadcn/ui" />
+  </a>
+  <a href="https://github.com/2793799984/SyncWave/actions/workflows/ios-ipa.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/2793799984/SyncWave/ios-ipa.yml?style=flat-square&label=iOS%20IPA&logo=githubactions&logoColor=white" alt="Build iOS IPA" />
+  </a>
+</p>
+
+</div>
 
 在同一个 Wi-Fi 局域网下组队同步听歌。Android 手机（如一加等）可独立建房，iPhone 通过 Safari 扫码即听，Windows 电脑同样支持建房或加入房间。全程中文界面，涵盖播放控制、多源点歌、同步音量、自动对时与声学校准。
 
