@@ -317,8 +317,8 @@ final class SyncAudioEngine: @unchecked Sendable {
         if !hasAudio {
             for i in 0..<frameCount { outL[i] = 0; outR[i] = 0 }
             smoothGain = targetGain
-            if liveMode { primed = false; fadeLevel = 0; lastErrorMs = 0 }
-            else { trackPrimed = false; trackFade = 0; lastErrorMs = 0 }
+            if liveMode { primed = false; fadeLevel = 0; _lastErrorMs = 0 }
+            else { trackPrimed = false; trackFade = 0; _lastErrorMs = 0 }
         }
         let pStart = probeAtRoomMs, pUp = probeUp
         if pStart >= 0 && rawSpeakerMs > pStart + 2100.0 { probeAtRoomMs = -1.0 }
